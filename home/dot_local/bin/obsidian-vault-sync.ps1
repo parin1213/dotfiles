@@ -1,6 +1,4 @@
 # Obsidian vault (~/obsidian-vault) auto git sync (Windows, PowerShell 5.1 compatible).
-# Mirrors home/dot_local/bin/executable_obsidian-vault-sync (Unix) — same logic, same
-# commit message format, same conflict handling (abort, never auto-resolve).
 # Messages are English-only on purpose: this file is deployed by chezmoi without a BOM,
 # and PowerShell 5.1 misreads non-ASCII in a BOM-less file.
 
@@ -49,6 +47,11 @@ try {
 try {
     Set-Location $Vault
 
+    if (Test-Path (Join-Path $Vault ".git\MERGE_HEAD")) {
+        Write-SyncLog "CONFLICT: merge in progress, manual resolution needed"
+        exit 1
+    }
+
     $status = git status --porcelain 2>$null
     if ($status) {
         git add -A
@@ -60,36 +63,34 @@ try {
         }
     }
 
+    $syncDashboard = Join-Path $HOME "src\dotfiles\install\apps\health-log\sync_dashboard.py"
     $pullOut = git pull --no-rebase origin main 2>&1
     if ($LASTEXITCODE -ne 0) {
-        if (Test-Path (Join-Path $Vault ".git\MERGE_HEAD")) {
-            git merge --abort 2>$null
-            Write-SyncLog "CONFLICT: merge aborted, manual resolution needed"
-        } else {
+        if (-not (Test-Path (Join-Path $Vault ".git\MERGE_HEAD"))) {
             $joined = ($pullOut | Out-String).Replace("`r", " ").Replace("`n", " ")
             $short = $joined.Substring(0, [Math]::Min(200, $joined.Length))
             Write-SyncLog "ERROR: git pull failed: $short"
-        }
-        exit 1
-    }
-
-    # Derived view: regenerate after canonical records have been merged.
-    $generator = Join-Path $HOME "src\dotfiles\install\apps\health-log\dashboard.py"
-    if (Test-Path $generator) {
-        python $generator --vault $Vault | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            Write-SyncLog "ERROR: health dashboard generation failed"
             exit 1
         }
-        # Stage generator outputs, not credentials or unrelated files.
-        git add -- "Attachments/health/weight.svg" "Attachments/health/calories.svg" "Attachments/health/steps.svg" "Attachments/health/sleep.svg" "Attachments/health/total-calories.svg"
-        # Unicode path is formed without a BOM dependency in PowerShell 5.1.
-        $dash = ([char]0x30ed).ToString()+[char]0x30b0+"/"+[char]0x5065+[char]0x5eb7+[char]0x30c0+[char]0x30c3+[char]0x30b7+[char]0x30e5+[char]0x30dc+[char]0x30fc+[char]0x30c9+".md"
-        git add -- $dash
-        git diff --cached --quiet
-        if ($LASTEXITCODE -eq 1) {
-            git commit -m "docs: regenerate health charts" | Out-Null
-            if ($LASTEXITCODE -ne 0) { exit 1 }
+        $resolved = $false
+        if (Test-Path $syncDashboard) {
+            python $syncDashboard --vault $Vault --merge
+            $resolved = $LASTEXITCODE -eq 0
+        }
+        if (-not $resolved) {
+            git merge --abort
+            if ($LASTEXITCODE -ne 0) {
+                Write-SyncLog "ERROR: git merge --abort failed"
+            } else {
+                Write-SyncLog "CONFLICT: merge aborted, manual resolution needed"
+            }
+            exit 1
+        }
+    } elseif (Test-Path $syncDashboard) {
+        python $syncDashboard --vault $Vault
+        if ($LASTEXITCODE -ne 0) {
+            Write-SyncLog "ERROR: health dashboard generation or commit failed"
+            exit 1
         }
     }
 

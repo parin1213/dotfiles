@@ -1,10 +1,12 @@
 """実Vaultを変更せず、健康表示の集計・欠測・出力境界を確認。"""
 import json
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from xml.etree import ElementTree
+from sync_dashboard import sync_dashboard
 from dashboard import generate, parse_meals, parse_weights, parse_snapshot, load_steps, load_sleep, load_total_calories, balance_display, safe_path
 
 MEAL = """# 食事ログ
@@ -350,16 +352,63 @@ class DashboardTests(unittest.TestCase):
 
 
 
-class SyncOutputCoverageTests(unittest.TestCase):
-    def test_every_generated_file_is_staged_on_both_platforms(self):
-        repo = Path(__file__).resolve().parents[3]
-        with tempfile.TemporaryDirectory() as tmp:
-            result = generate(tmp)
-            for name in ("obsidian-vault-sync.ps1", "executable_obsidian-vault-sync"):
-                script = (repo / "home/dot_local/bin" / name).read_text(encoding="utf-8")
-                for output in result["changed"]:
-                    if output.endswith(".svg"):
-                        self.assertIn('"' + output + '"', script, (name, output))
+class SyncDashboardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", str(self.root / "no-hooks"))
+        self.git("config", "rerere.enabled", "false")
+        self.meal = self.root / "ログ/食事ログ.md"
+        self.meal.parent.mkdir()
+        self.meal.write_text(MEAL, encoding="utf-8")
+        self.git("add", "--", "ログ/食事ログ.md")
+        self.git("commit", "-m", "食事")
+        sync_dashboard(self.root)
+        self.git("branch", "other")
+
+    def git(self, *args, check=True):
+        return subprocess.run(["git", "-C", self.root, *args], check=check, capture_output=True)
+
+    def update_meal(self, amount):
+        self.meal.write_text(MEAL.replace("約1,490〜1,590", amount), encoding="utf-8")
+        self.git("commit", "-m", "食事を訂正", "--", "ログ/食事ログ.md")
+        sync_dashboard(self.root)
+
+    def test_merge_rebuilds_views_from_both_branches_and_next_sync_is_clean(self):
+        self.update_meal("2,029")
+        self.git("switch", "other")
+        (self.meal.parent / "体重記録.md").write_text(WEIGHT, encoding="utf-8")
+        self.git("add", "--", "ログ/体重記録.md")
+        self.git("commit", "-m", "体重を記録")
+        sync_dashboard(self.root)
+        self.assertEqual(self.git("merge", "main", check=False).returncode, 1)
+        self.assertTrue(sync_dashboard(self.root, merge=True))
+        self.assertEqual(len(self.git("rev-parse", "HEAD^1", "HEAD^2").stdout.splitlines()), 2)
+        body = (self.meal.parent / "健康ダッシュボード.md").read_text(encoding="utf-8")
+        self.assertIn("記録分 2029 kcal", body)
+        self.assertIn("93.05kg", body)
+        head = self.git("rev-parse", "HEAD").stdout
+        sync_dashboard(self.root)
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
+        self.assertEqual(self.git("status", "--porcelain").stdout, b"")
+
+    def test_source_conflict_preserves_index_and_worktree(self):
+        self.update_meal("2,029")
+        self.git("switch", "other")
+        self.update_meal("2,100")
+        self.assertEqual(self.git("merge", "main", check=False).returncode, 1)
+        index = self.git("ls-files", "--stage", "-z").stdout
+        body = self.meal.read_bytes()
+        self.assertFalse(sync_dashboard(self.root, merge=True))
+        self.assertEqual(self.git("ls-files", "--stage", "-z").stdout, index)
+        self.assertEqual(self.meal.read_bytes(), body)
+        self.git("merge", "--abort")
+        self.assertEqual(self.git("status", "--porcelain").stdout, b"")
 
 
 if __name__ == "__main__":

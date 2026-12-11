@@ -13,6 +13,10 @@ from html import escape
 from pathlib import Path
 
 MAX_NOTE = 2_000_000
+DASHBOARD_PATH = "ログ/健康ダッシュボード.md"
+CHART_PATHS = {kind: f"Attachments/health/{kind}.svg" for kind in (
+    "weight", "calories", "steps", "sleep", "total-calories",
+)}
 RAW_DIRS = ("ログ", "Attachments/health/records")
 
 
@@ -338,11 +342,11 @@ def generate(vault, *, today=None, now=None):
     expenditure_status = (f'{latest_expenditure["date"]}：{expenditure_display(latest_expenditure, today)} kcal'
                           if latest_expenditure else "総消費の記録なし")
     outputs = {
-        "Attachments/health/total-calories.svg": chart("推定総消費カロリー", "kcal / 直近14日。Google Healthの機器由来データ", recent_expenditure, "total_calories"),
-        "Attachments/health/weight.svg": chart("体重の実測推移", "kg / 直近30日の実測。測定条件を区別", recent_weights, "weight"),
-        "Attachments/health/calories.svg": chart("食事の記録分カロリー", "kcal / 直近30日。推定範囲で表示", recent_meals, "calories"),
-        "Attachments/health/steps.svg": chart("日別歩数", "歩 / 直近14日。欠測は0にしない", recent_steps, "steps"),
-        "Attachments/health/sleep.svg": chart("睡眠時間", "時間 / 直近14日。日本時間の起床日で集計", recent_sleep, "sleep"),
+        CHART_PATHS["total-calories"]: chart("推定総消費カロリー", "kcal / 直近14日。Google Healthの機器由来データ", recent_expenditure, "total_calories"),
+        CHART_PATHS["weight"]: chart("体重の実測推移", "kg / 直近30日の実測。測定条件を区別", recent_weights, "weight"),
+        CHART_PATHS["calories"]: chart("食事の記録分カロリー", "kcal / 直近30日。推定範囲で表示", recent_meals, "calories"),
+        CHART_PATHS["steps"]: chart("日別歩数", "歩 / 直近14日。欠測は0にしない", recent_steps, "steps"),
+        CHART_PATHS["sleep"]: chart("睡眠時間", "時間 / 直近14日。日本時間の起床日で集計", recent_sleep, "sleep"),
     }
     rows = []
     meal_map, step_map = {r["date"]: r for r in meals}, {r["date"]: r for r in steps}
@@ -357,7 +361,7 @@ def generate(vault, *, today=None, now=None):
         rows.append(f"| {day} | {kcal} | {walk} | {rest} |")
         e = expenditure_map.get(day)
         balance_rows.append(f"| {day} | {kcal} | {expenditure_display(e, today)} | {balance_display(m, e, today)} |")
-    outputs["ログ/健康ダッシュボード.md"] = "\n".join([
+    outputs[DASHBOARD_PATH] = "\n".join([
         "---", "type: log", "tags: [健康, ダッシュボード]", "generated: true", "---", "# 健康ダッシュボード", "",
         "体重・食事・歩数・睡眠を同じ入口で振り返るページ。グラフは台帳から生成し、ここへ手入力はしません。", "",
         "## 最新の記録", f"- **体重**：{weight_status}", f"- **食事**：{meal_status}", f"- **歩数**：{step_status}", f"- **睡眠**：{sleep_status}", f"- **推定総消費**：{expenditure_status}",
@@ -385,9 +389,8 @@ def generate(vault, *, today=None, now=None):
         "## 更新について", "食事・体重の台帳と歩数・睡眠の原記録から再生成する表示です。生成されたグラフを直接直さず、元の記録を訂正してください。", "",
     ])
     # 内容ハッシュには日時を含めず、表示内容が変わった時だけ更新日時を進める。
-    dashboard_path = "ログ/健康ダッシュボード.md"
     digest = hashlib.sha256(json.dumps(outputs, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-    previous = read_note(root, dashboard_path)
+    previous = read_note(root, DASHBOARD_PATH)
     old_hash = re.search(r"^semantic_sha256: ([0-9a-f]{64})$", previous, re.M)
     old_updated = re.search(r"^updated_at: ([^\n]+)$", previous, re.M)
     updated = now.isoformat(timespec="seconds")
@@ -398,10 +401,10 @@ def generate(vault, *, today=None, now=None):
                 updated = old_time.isoformat(timespec="seconds")
         except ValueError:
             pass
-    outputs[dashboard_path] = outputs[dashboard_path].replace(
+    outputs[DASHBOARD_PATH] = outputs[DASHBOARD_PATH].replace(
         "generated: true\n", f"generated: true\nupdated_at: {updated}\nsemantic_sha256: {digest}\n", 1)
     updated_display = datetime.fromisoformat(updated).astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S JST")
-    outputs[dashboard_path] = outputs[dashboard_path].replace(
+    outputs[DASHBOARD_PATH] = outputs[DASHBOARD_PATH].replace(
         "## 更新について\n", f"## 更新について\n表示内容の最終更新：{updated_display}。内容が同じ再生成では更新日時を変えません。\n\n", 1)
     changed = [path for path, body in outputs.items() if write_changed(root, path, body)]
     return {"changed": changed, "meal_days": len(meals), "weight_measurements": len(weights), "step_days": len(steps), "sleep_days": len(sleep), "expenditure_days": len(expenditure)}

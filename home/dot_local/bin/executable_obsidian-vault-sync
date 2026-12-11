@@ -3,7 +3,7 @@
 # OS スケジューラ（launchd on mac / Scheduled Task on windows）から定期実行される前提。
 # obsidian-git プラグインの「stage-all → commit → pull → push」運用に commit message
 # フォーマットを揃える（同一メッセージ形式で人間がどちらの経路のコミットか区別できる）。
-# conflict は自動解決しない: merge を abort してログに残し、人間の判断に委ねる。
+# 元の記録が競合したらマージを中断する。健康グラフの競合は記録から再生成する。
 # Windows 版は home/dot_local/bin/obsidian-vault-sync.ps1（ロジックは同一）。
 
 VAULT="$HOME/obsidian-vault"
@@ -50,6 +50,11 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 cd "$VAULT" || { log "ERROR: cd to vault failed"; exit 1; }
 
+if [ -f "$VAULT/.git/MERGE_HEAD" ]; then
+    log "CONFLICT: merge in progress, manual resolution needed"
+    exit 1
+fi
+
 if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
     git add -A
     now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -59,30 +64,26 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
     fi
 fi
 
+sync_dashboard="$HOME/src/dotfiles/install/apps/health-log/sync_dashboard.py"
 pull_out=$(git pull --no-rebase origin main 2>&1)
-pull_status=$?
-if [ "$pull_status" -ne 0 ]; then
-    if [ -f "$VAULT/.git/MERGE_HEAD" ]; then
-        git merge --abort 2>/dev/null
-        log "CONFLICT: merge aborted, manual resolution needed"
-    else
+if [ "$?" -ne 0 ]; then
+    if [ ! -f "$VAULT/.git/MERGE_HEAD" ]; then
         short=$(printf '%s' "$pull_out" | tr '\n' ' ' | cut -c1-200)
         log "ERROR: git pull failed: $short"
-    fi
-    exit 1
-fi
-
-# Rebuild the derived health view after merging canonical records.
-# The source checkout is the same conventional path used by the existing app services.
-health_generator="$HOME/src/dotfiles/install/apps/health-log/dashboard.py"
-if [ -f "$health_generator" ]; then
-    if ! python3 "$health_generator" --vault "$VAULT" >/dev/null 2>&1; then
-        log "ERROR: health dashboard generation failed"
         exit 1
     fi
-    git add -- "ログ/健康ダッシュボード.md" "Attachments/health/weight.svg" "Attachments/health/calories.svg" "Attachments/health/steps.svg" "Attachments/health/sleep.svg" "Attachments/health/total-calories.svg" 2>/dev/null
-    if ! git diff --cached --quiet; then
-        git commit -m "docs: 健康グラフを記録から更新" >/dev/null 2>&1 || exit 1
+    if [ ! -f "$sync_dashboard" ] || ! python3 "$sync_dashboard" --vault "$VAULT" --merge; then
+        if git merge --abort; then
+            log "CONFLICT: merge aborted, manual resolution needed"
+        else
+            log "ERROR: git merge --abort failed"
+        fi
+        exit 1
+    fi
+elif [ -f "$sync_dashboard" ]; then
+    if ! python3 "$sync_dashboard" --vault "$VAULT"; then
+        log "ERROR: health dashboard generation or commit failed"
+        exit 1
     fi
 fi
 
