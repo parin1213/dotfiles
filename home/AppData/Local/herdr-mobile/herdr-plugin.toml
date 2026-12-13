@@ -1,0 +1,32 @@
+id = "herdr-mobile"
+name = "Android から TUI を開く"
+version = "1.1.0"
+min_herdr_version = "0.9.5"
+platforms = ["windows"]
+
+[[startup]]
+command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", "ensure-terminal.ps1"]
+
+[[events]]
+on = "tab.created"
+command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", "ensure-terminal.ps1"]
+
+[[startup]]
+command = ["node", "codex-inbox.mjs", "sync"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["node", "codex-inbox.mjs", "sync"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["node", "codex-inbox.mjs", "sync"]
+
+[[events]]
+on = "tab.created"
+command = ["node", "codex-inbox.mjs", "sync"]
+
+[[actions]]
+id = "sync-codex"
+title = "Codex を受信箱に反映"
+command = ["node", "codex-inbox.mjs", "sync"]

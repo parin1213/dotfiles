@@ -1,0 +1,8 @@
+{{ if eq .chezmoi.os "windows" -}}
+# manifest: {{ include "AppData/Local/herdr-mobile/herdr-plugin.toml" | sha256sum }}
+$ErrorActionPreference = 'Stop'
+$plugin = Join-Path $env:LOCALAPPDATA 'herdr-mobile'
+if (-not (Get-Command herdr.exe -ErrorAction SilentlyContinue)) { exit 0 }
+& herdr.exe plugin link $plugin --enabled
+exit $LASTEXITCODE
+{{ end -}}

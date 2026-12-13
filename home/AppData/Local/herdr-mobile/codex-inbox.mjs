@@ -1,0 +1,243 @@
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+// Windows 版 Herdr はソケットのフルパスをそのまま名前付きパイプ名に使う。
+async function* replies(socketPath, method, params) {
+  const socket = net.createConnection('\\\\.\\pipe\\' + socketPath);
+  const lines = createInterface({ input: socket, crlfDelay: Infinity });
+  try {
+    socket.write(JSON.stringify({ id: 'mobile', method, params }) + '\n');
+    for await (const line of lines) {
+      const response = JSON.parse(line);
+      if (response.error) {
+        throw Object.assign(new Error(response.error.message), { code: response.error.code });
+      }
+      yield response;
+    }
+  } finally {
+    lines.close();
+    socket.destroy();
+  }
+}
+
+async function request(socketPath, method, params) {
+  for await (const response of replies(socketPath, method, params)) return response.result;
+  throw new Error('Herdr から応答がありません。');
+}
+
+async function sync() {
+  const { HERDR_ENV, HERDR_BIN_PATH: herdr, HERDR_SOCKET_PATH: socket, HERDR_SESSION: session = 'default' } = process.env;
+  if (HERDR_ENV !== '1' || !herdr || !socket) throw new Error('Herdr プラグインとして実行してください。');
+  const core = path.join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
+  if (!existsSync(core)) return;
+  const { agents } = await request(socket, 'agent.list', {});
+  const codex = agents.filter(a => a.agent?.toLowerCase() === 'codex' && a.pane_id && a.terminal_id);
+  if (!codex.length) return;
+
+  // Core の初回起動時に、元ペインの ID やプラグインのコンテキストを引き継がせない。
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('HERDR_')));
+  const hc = async args => JSON.parse((await run(core, args, { env, windowsHide: true, maxBuffer: 8 << 20 })).stdout);
+  const live = async () => new Set((await hc(['ls', '--json', '--label', 'herdr-mobile=codex'])).terminals.map(t => t.name));
+  const existing = await live();
+  for (const agent of codex) {
+    const key = createHash('sha256').update(JSON.stringify([socket, agent.terminal_id])).digest('hex').slice(0, 20);
+    const name = 'codex-' + key;
+    if (existing.has(name)) continue;
+    try {
+      await hc(['run', '--json', '--bg', '--rm', '--no-parent', '--name', name, '--label', 'herdr-mobile=codex',
+        '--cwd', process.env.USERPROFILE, '--', process.execPath, import.meta.filename,
+        'view', herdr, session, socket, agent.pane_id, agent.terminal_id]);
+    } catch (error) {
+      // 別の起動・状態変更フックが同時に同じペインを登録した場合。
+      if (!(await live()).has(name)) throw error;
+    }
+  }
+}
+
+function report(agent, session) {
+  const label = agent.name || agent.title || agent.terminal_title || path.basename(agent.cwd || '') || 'Codex';
+  const location = session === 'default' ? agent.pane_id : `${session}/${agent.pane_id}`;
+  const title = `Codex · ${label} [${location}]`;
+  if (!['working', 'blocked', 'idle', 'done'].includes(agent.agent_status)) return '\x1b]7501;state=clear\x07';
+  return `\x1b]7501;state=${agent.agent_status}:app=codex:title=${Buffer.from(title).toString('base64')}\x07`;
+}
+
+function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
+  const core = path.join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
+  let controller, closing, watcher, retry, desktopRect;
+  let cols, rows, ready = false, needsFullFrame = true, stopped = false;
+  let input = Promise.resolve();
+
+  // ウィンドウを閉じた端末には Core が待機時のサイズを再設定する。
+  function release() {
+    const child = controller;
+    controller = undefined;
+    ready = false;
+    process.stdin.pause();
+    if (child?.stdin.writable) {
+      closing = child;
+      // PC でまだ表示していないタブには、Herdr が寸法を戻すクライアントがいない。
+      if (desktopRect) child.stdin.write(JSON.stringify({ type: 'terminal.resize', cols: desktopRect.width, rows: desktopRect.height }) + '\n');
+      child.stdin.end('{"type":"terminal.release"}\n');
+    }
+    desktopRect = undefined;
+  }
+
+  const viewing = () => cols && rows && (cols !== idleSize[0] || rows !== idleSize[1]);
+  function onSize(size) {
+    if (!size?.cols || !size.rows) return;
+    if (size.cols === cols && size.rows === rows) return;
+    ({ cols, rows } = size);
+    if (!viewing()) {
+      release();
+      return;
+    }
+    if (controller) {
+      // 同じ接続でリサイズすると入力順序と編集中の下書きが保たれる。
+      needsFullFrame = true;
+      controller.stdin.write(JSON.stringify({ type: 'terminal.resize', cols, rows }) + '\n');
+      return;
+    }
+    if (!closing) open();
+  }
+  function open() {
+    needsFullFrame = true;
+    const child = spawn(herdr, ['--session', session, 'terminal', 'session', 'control', terminal,
+      '--cols', String(cols), '--rows', String(rows)], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    controller = child;
+    request(socket, 'pane.layout', { pane_id: pane }).then(({ layout }) => {
+      if (controller === child) desktopRect = layout.panes.find(p => p.pane_id === pane)?.rect;
+    }).catch(() => {});
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.on('line', line => {
+      if (controller !== child) return;
+      const frame = JSON.parse(line);
+      if (frame.type !== 'terminal.frame' || frame.width !== cols || frame.height !== rows) return;
+      if (needsFullFrame && !frame.full) return;
+      if (frame.full) {
+        // Core の画面が変わってから到着した古い差分を残さず、同じ行数で描き直す。
+        process.stdout.write('\x1b[?1049h\x1b[0m\x1b[r\x1b[2J\x1b[H\x1b[?2004h');
+        needsFullFrame = false;
+      }
+      if (!process.stdout.write(Buffer.from(frame.bytes, 'base64'))) {
+        child.stdout.pause();
+        process.stdout.once('drain', () => child.stdout.resume());
+      }
+      if (!ready) {
+        ready = true;
+        process.stdin.resume();
+      }
+    });
+    const closed = () => {
+      if (controller !== child) return;
+      controller = undefined;
+      ready = false;
+      process.stdin.pause();
+      process.stdout.write('\x1b[0m\x1b[2J\x1b[H接続が終了しました。受信箱から開き直してください。\r\n');
+    };
+    child.stdin.on('error', closed);
+    child.on('error', closed);
+    child.once('close', () => {
+      closed();
+      if (closing === child) {
+        closing = undefined;
+        if (!stopped && viewing()) open();
+      }
+    });
+  }
+
+  const onInput = bytes => {
+    const child = controller;
+    if (!child || !ready) return;
+    // ペインで Codex が終了した後のシェルには、スマホに残っている入力を送らない。
+    input = input.then(async () => {
+      if (child !== controller) return;
+      const { agent } = await request(socket, 'agent.get', { target: pane });
+      if (child !== controller || agent.terminal_id !== terminal || agent.agent?.toLowerCase() !== 'codex') return;
+      const command = JSON.stringify({ type: 'terminal.input', bytes: bytes.toString('base64') });
+      await new Promise((resolve, reject) => child.stdin.write(command + '\n', error => error ? reject(error) : resolve()));
+    }).catch(() => { if (child === controller) release(); });
+  };
+
+  function watchSize() {
+    watcher = spawn(core, ['events', '--terminal', process.env.HC_TERMINAL_ID, '--json'],
+      { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    const lines = createInterface({ input: watcher.stdout, crlfDelay: Infinity });
+    lines.on('line', line => {
+      if (stopped) return;
+      const e = JSON.parse(line);
+      if (e.terminals) onSize(e.terminals[0]);
+      else if (e.params?.type === 'size') onSize(e.params.data);
+    });
+    watcher.on('error', () => {});
+    watcher.once('close', () => {
+      release();
+      cols = rows = undefined;
+      if (!stopped) retry = setTimeout(watchSize, 1000);
+    });
+  }
+
+  process.stdin.setRawMode(true);
+  process.stdin.on('data', onInput);
+  process.stdin.pause();
+  watchSize();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    watcher?.kill();
+    release();
+    process.stdin.off('data', onInput);
+    process.stdin.setRawMode(false);
+    process.stdout.write('\x1b[?2004l\x1b[?1049l\x1b[?25h');
+  };
+}
+
+async function view(herdr, session, socket, pane, terminal) {
+  const idleSize = process.stdout.getWindowSize();
+  let disconnect;
+  let lastReport;
+  const subscriptions = [{ type: 'pane.agent_status_changed', pane_id: pane },
+    { type: 'pane.agent_detected' }, { type: 'pane.closed' }, { type: 'pane.exited' },
+    { type: 'tab.renamed' }, { type: 'tab.closed' }, { type: 'workspace.closed' }];
+  try {
+    for (;;) {
+      try {
+        // 購読開始の応答を受けてから初期値を読む。接続中に起きた変更も取りこぼさない。
+        for await (const _event of replies(socket, 'events.subscribe', { subscriptions })) {
+          const { agent } = await request(socket, 'agent.get', { target: pane });
+          if (agent.terminal_id !== terminal || agent.agent?.toLowerCase() !== 'codex') return;
+          const nextReport = report(agent, session);
+          if (nextReport !== lastReport) {
+            process.stdout.write(nextReport);
+            lastReport = nextReport;
+          }
+          disconnect ??= connectMobile(herdr, session, socket, pane, terminal, idleSize);
+        }
+        return;
+      } catch (error) {
+        if (['agent_not_found', 'pane_not_found', 'not_found', 'ENOENT', 'ECONNRESET', 'EPIPE'].includes(error.code)) return;
+        if (error.code !== 'events_lost') throw error;
+        await delay(100);
+      }
+    }
+  } finally {
+    disconnect?.();
+  }
+}
+
+try {
+  if (process.argv[2] === 'sync') await sync();
+  else if (process.argv[2] === 'view') await view(...process.argv.slice(3));
+  else throw new Error('起動方法が不明です。');
+} catch (error) {
+  console.error('Codex の受信箱連携に失敗しました:', error.code ?? error.message);
+  process.exitCode = 1;
+}
