@@ -70,6 +70,58 @@ function report(agent, session) {
   return `\x1b]7501;state=${agent.agent_status}:app=codex:title=${Buffer.from(title).toString('base64')}\x07`;
 }
 
+// Android が全画面のスワイプを上下キーに変換せずホイールで送れるようにする。
+// latin1 で入力を扱い、途中で分割された UTF-8 も同じバイト列で転送する。
+export function mobileInput(send, height) {
+  let pending = '', timeout, pasting = false;
+  function read(bytes, flush = false) {
+    clearTimeout(timeout);
+    const data = pending + bytes.toString('latin1');
+    pending = '';
+    let start = 0;
+    function forward(end) {
+      if (end > start) {
+        const bytes = Buffer.from(data.slice(start, end), 'latin1').toString('base64');
+        send({ type: 'terminal.input', bytes });
+      }
+    }
+    for (let i = data.indexOf('\x1b'); i !== -1; i = data.indexOf('\x1b', i + 1)) {
+      const rest = data.slice(i);
+      const marker = pasting ? '\x1b[201~' : '\x1b[200~';
+      if (rest.startsWith(marker)) {
+        pasting = !pasting;
+        continue;
+      }
+      // 途中で切れた制御文字列だけ待つ。単独の Esc も必ず転送する。
+      const partial = !pasting && /^\x1b\[(?:<[\d;]{0,24}|[56])$/.test(rest);
+      if (!flush && (marker.startsWith(rest) || partial)) {
+        pending = rest;
+        timeout = setTimeout(() => read(Buffer.alloc(0), true), 70);
+        break;
+      }
+      if (pasting) continue;
+      const match = /^\x1b\[(?:<(\d+);\d+;\d+([Mm])|([56])~)/.exec(rest);
+      if (!match) continue;
+      forward(i);
+      start = i + match[0].length;
+      const [, button, action, page] = match;
+      if (page) {
+        const lines = Math.max(1, height() - 1);
+        send({ type: 'terminal.scroll', direction: page === '5' ? 'up' : 'down', lines, source: 'page_key' });
+      } else if (action === 'M' && (button === '64' || button === '65')) {
+        send({ type: 'terminal.scroll', direction: button === '64' ? 'up' : 'down', lines: 3, source: 'wheel' });
+      }
+    }
+    forward(data.length - pending.length);
+  }
+  function reset() {
+    clearTimeout(timeout);
+    pending = '';
+    pasting = false;
+  }
+  return { read, reset };
+}
+
 function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
   const core = path.join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
   let controller, closing, watcher, retry, desktopRect;
@@ -81,6 +133,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
     const child = controller;
     controller = undefined;
     ready = false;
+    mobile.reset();
     process.stdin.pause();
     if (child?.stdin.writable) {
       closing = child;
@@ -124,7 +177,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
       if (needsFullFrame && !frame.full) return;
       if (frame.full) {
         // Core の画面が変わってから到着した古い差分を残さず、同じ行数で描き直す。
-        process.stdout.write('\x1b[?1049h\x1b[0m\x1b[r\x1b[2J\x1b[H\x1b[?2004h');
+        process.stdout.write('\x1b[?1049h\x1b[0m\x1b[r\x1b[2J\x1b[H\x1b[?2004h\x1b[?1000h\x1b[?1006h');
         needsFullFrame = false;
       }
       if (!process.stdout.write(Buffer.from(frame.bytes, 'base64'))) {
@@ -140,6 +193,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
       if (controller !== child) return;
       controller = undefined;
       ready = false;
+      mobile.reset();
       process.stdin.pause();
       process.stdout.write('\x1b[0m\x1b[2J\x1b[H接続が終了しました。受信箱から開き直してください。\r\n');
     };
@@ -154,7 +208,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
     });
   }
 
-  const onInput = bytes => {
+  const mobile = mobileInput(command => {
     const child = controller;
     if (!child || !ready) return;
     // ペインで Codex が終了した後のシェルには、スマホに残っている入力を送らない。
@@ -162,10 +216,11 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
       if (child !== controller) return;
       const { agent } = await request(socket, 'agent.get', { target: pane });
       if (child !== controller || agent.terminal_id !== terminal || agent.agent?.toLowerCase() !== 'codex') return;
-      const command = JSON.stringify({ type: 'terminal.input', bytes: bytes.toString('base64') });
-      await new Promise((resolve, reject) => child.stdin.write(command + '\n', error => error ? reject(error) : resolve()));
+      await new Promise((resolve, reject) => {
+        child.stdin.write(JSON.stringify(command) + '\n', error => error ? reject(error) : resolve());
+      });
     }).catch(() => { if (child === controller) release(); });
-  };
+  }, () => rows);
 
   function watchSize() {
     watcher = spawn(core, ['events', '--terminal', process.env.HC_TERMINAL_ID, '--json'],
@@ -186,7 +241,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
   }
 
   process.stdin.setRawMode(true);
-  process.stdin.on('data', onInput);
+  process.stdin.on('data', mobile.read);
   process.stdin.pause();
   watchSize();
   return () => {
@@ -194,9 +249,9 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
     clearTimeout(retry);
     watcher?.kill();
     release();
-    process.stdin.off('data', onInput);
+    process.stdin.off('data', mobile.read);
     process.stdin.setRawMode(false);
-    process.stdout.write('\x1b[?2004l\x1b[?1049l\x1b[?25h');
+    process.stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?1049l\x1b[?25h');
   };
 }
 
@@ -233,11 +288,13 @@ async function view(herdr, session, socket, pane, terminal) {
   }
 }
 
-try {
-  if (process.argv[2] === 'sync') await sync();
-  else if (process.argv[2] === 'view') await view(...process.argv.slice(3));
-  else throw new Error('起動方法が不明です。');
-} catch (error) {
-  console.error('Codex の受信箱連携に失敗しました:', error.code ?? error.message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    if (process.argv[2] === 'sync') await sync();
+    else if (process.argv[2] === 'view') await view(...process.argv.slice(3));
+    else throw new Error('起動方法が不明です。');
+  } catch (error) {
+    console.error('Codex の受信箱連携に失敗しました:', error.code ?? error.message);
+    process.exitCode = 1;
+  }
 }
