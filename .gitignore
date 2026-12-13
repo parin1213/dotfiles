@@ -9,6 +9,9 @@
 # 自走作業の再開メモは各マシンの実行状態を含むため共有しない。
 /STATE.md
 
+# Codex の会話に添付したファイルは手元にだけ残す。
+/.codex-attachments/
+
 # 野良スキルの検収用 staging（採用したものだけ skills/ に移して追跡する）。
 /skills-staging/
 
