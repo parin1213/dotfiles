@@ -60,7 +60,10 @@ class MenuTest(unittest.TestCase):
 
     def operate(self, mod, key, rows):
         mod.machine = Mock(return_value=json.dumps(rows))
-        mod.key = lambda: key
+        def keypress(choices):
+            mod.draw(choices, 52, 10)
+            return key
+        mod.key = keypress
         text = StringIO()
         with redirect_stdout(text), patch.object(mod.sp, "Popen"):
             mod.menu()
@@ -92,6 +95,29 @@ class MenuTest(unittest.TestCase):
         with patch.object(mod, "WINDOWS", False), patch.object(mod.sp, "run") as ps:
             ps.return_value.stdout = "11 1 herdr\n12 11 ssh.exe\n13 45 ssh"
             self.assertEqual(mod.clients(), {"11"})
+
+    def test_click_and_key(self):
+        mod = menu_module()
+        with redirect_stdout(StringIO()):
+            buttons = mod.draw({"2": row("surface-go3"), "3": row("raspi4", True)}, 52, 10)
+        for x, y, expected in [(2, 3, "2"), (48, 3, "2"), (11, 5, "3"),
+                               (5, 7, "0"), (36, 7, "\033")]:
+            with self.subTest(button=expected, column=x):
+                sequence = f"\033[<0;{x};{y}M\033[<0;{x};{y}m"
+                self.assertEqual(mod.choose(Mock(side_effect=sequence), buttons), expected)
+        for key in "023":
+            self.assertEqual(mod.choose(Mock(side_effect=[key]), buttons), key)
+        self.assertEqual(mod.choose(Mock(side_effect=["\033", ""]), buttons), "\033")
+
+    def test_no_click_through(self):
+        mod = menu_module()
+        with redirect_stdout(StringIO()):
+            buttons = mod.draw({"1": row("local-pc")}, 40, 9)
+        for seq in ["\033[<0;4;3M\033[<0;4;7m", "\033[<0;4;3m",
+                    "\033[<0;6;5M\033[<0;6;5m", "\033[<64;5;3M", "\033[<2;7;3M",
+                    "\033[A", "\033[<0;4;3M\033[<0;4;4m"]:
+            with self.subTest(event=seq):
+                self.assertEqual(mod.choose(Mock(side_effect=seq+"x"), buttons), "x")
 
     def test_disconnect(self):
         for state, times, clients in [

@@ -2,7 +2,10 @@
 {{- if $p.herdr_targets -}}
 """Ctrl+B → m で選んだ端末を Local に戻るまで表示する。"""
 
+from contextlib import contextmanager, ExitStack
 import json
+import re
+import unicodedata
 import os
 from pathlib import Path
 import subprocess as sp
@@ -121,43 +124,161 @@ def toggle(row):
         raise
 
 
-def key():
-    if WINDOWS:
-        import msvcrt
-        return msvcrt.getwch()
-    import termios
-    import tty
-    fd = sys.stdin.fileno()
-    saved = termios.tcgetattr(fd)
-    try:
-        tty.setcbreak(fd, termios.TCSANOW)
-        return sys.stdin.read(1)
-    finally:
-        termios.tcsetattr(fd, termios.TCSANOW, saved)
+@contextmanager
+def terminal_input():
+    """クリックを座標で受け取り、終了時に端末のモードを戻す。"""
+    with ExitStack() as stack:
+        if WINDOWS:
+            import ctypes
+            import msvcrt
+            api = ctypes.WinDLL("kernel32", use_last_error=True)
+            for fd in (0, 1):
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+                old = ctypes.c_ulong()
+                if not api.GetConsoleMode(handle, ctypes.byref(old)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                # 入力は VT とマウスを有効にして、キーをそのまま受け取る。
+                mode = (old.value & ~0x47) | 0x298 if fd == 0 else old.value | 4
+                if not api.SetConsoleMode(handle, mode):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                stack.callback(api.SetConsoleMode, handle, old.value)
+
+            def read(timeout=None):
+                # getwch の待機中はコンソールのマウス入力が失われるため、到着後に読む。
+                end = None if timeout is None else time.monotonic() + timeout
+                while not msvcrt.kbhit():
+                    if end is not None and time.monotonic() >= end:
+                        return ""
+                    time.sleep(0.01)
+                return msvcrt.getwch()
+        else:
+            import select
+            import termios
+            import tty
+            fd = sys.stdin.fileno()
+            saved = termios.tcgetattr(fd)
+            tty.setcbreak(fd, termios.TCSANOW)
+            stack.callback(termios.tcsetattr, fd, termios.TCSANOW, saved)
+
+            def read(timeout=None):
+                if timeout is not None and not select.select([fd], [], [], timeout)[0]:
+                    return ""
+                char = os.read(fd, 1)
+                if not char:
+                    raise EOFError
+                return chr(char[0])
+
+        try:
+            print("\033[?25l\033[?1000h\033[?1006h", end="", flush=True)
+            yield read
+        finally:
+            print("\033[?1006l\033[?1000l\033[?25h\033[0m", end="", flush=True)
+
+
+def choose(read, buttons):
+    pressed = None
+    while True:
+        char = read()
+        if char in ("\x00", "\xe0") and WINDOWS:
+            read(0.12)
+            continue
+        if char != "\033":
+            return char
+        seq = read(0.12)
+        if not seq:
+            return "\033"
+        if seq != "[":
+            return "\033"
+        # SGR マウスの左ボタンだけを扱う。矢印キーやホイールの数字は選択に使わない。
+        for _ in range(32):
+            part = read(0.12)
+            if not part:
+                return "\033"
+            seq += part
+            if "@" <= part <= "~":
+                break
+        else:
+            return "\033"
+        event = re.fullmatch(r"\[<0;(\d+);(\d+)([Mm])", seq)
+        if not event:
+            pressed = None
+            continue
+        x, y, kind = event.groups()
+        hit = next((key for row, left, right, key in buttons
+                    if row == int(y) and left <= int(x) <= right), None)
+        if kind == "M":
+            pressed = hit
+        elif pressed and pressed == hit:
+            return hit
+        else:
+            pressed = None
+
+
+def draw(choices, width, height):
+    """描画とクリック判定で同じ端末の行・列を使う。座標は1から始まる。"""
+    buttons = []
+    print("\033[2J", end="")
+
+    def label(y, x, size, text, style=""):
+        if y > height:
+            return
+        cells = 0
+        for i, c in enumerate(text):
+            n = 2 if unicodedata.east_asian_width(c) in "WF" else 1
+            if cells + n > size:
+                text = text[:i]
+                break
+            cells += n
+        print(f"\033[{y};{x}H\033[{style}m{text}{' ' * (size - cells)}\033[0m", end="")
+
+    def button(y, x, size, text, action, style):
+        label(y, x, size, text, style)
+        buttons.append((y, x, x + size - 1, action))
+
+    if width < 18 or height < 5:
+        label(1, 1, width, "端末を広げてください")
+        button(2, 1, width, "[Esc] 戻る", "\033", "1;97;48;5;60")
+        return buttons
+    area = width - 2
+    label(1, 2, area, f"接続元  {LOCAL}", "1;96")
+    step = 2 if height >= 8 else 1
+    for i, (num, row) in enumerate(choices.items(), 1):
+        host = row["target"]
+        action = "切断" if row["enabled"] else "接続"
+        space = max(0, area - len(host) - 11)
+        text = f" [{num}] {host}{' ' * space}{action} "
+        if area < len(host) + 11:
+            text = f"[{num}] {host} {action}"
+        button(1 + step * i, 2, area, text, num,
+               "1;38;5;232;48;5;216" if row["enabled"] else "1;38;5;232;48;5;117")
+    if not choices:
+        label(3, 2, area, "登録済みの接続先はありません。")
+    y = 1 + step * 3
+    half = area // 2
+    if choices:
+        button(y, 2, half, " [0] 全て切断" if half >= 13 else "[0] 切断", "0", "1;97;48;5;60")
+    button(y, 3 + half, area - half - 1, " [Esc] 戻る" if half >= 12 else "[Esc]", "\033", "1;97;48;5;60")
+    label(y + 2, 2, area, "移動は左のスペースをクリック / Ctrl+B w")
+    label(y + 3, 2, area, f"Localに戻るか、未選択で{WAIT}秒後に切断")
+    return buttons
+
+
+def key(choices):
+    with terminal_input() as read:
+        buttons = draw(choices, *os.get_terminal_size())
+        sys.stdout.flush()
+        return choose(read, buttons)
 
 
 def menu():
-    # 接続可否の確認は配布時だけ。メニューを開くたびに端末を起こさない。
     rows = profiles()
     choices = {}
-    print(f" 接続元  {LOCAL}\n")
     for num, host in HOSTS.items():
-        if host == LOCAL or host not in TARGETS:
-            continue
-        row = find(rows, host)
-        if row is None:
-            continue
-        choices[num] = row
-        action = "切断" if row["enabled"] else "接続"
-        print(f" [{num}] {host:14} {action}")
-    if not choices:
-        print(" 登録済みの接続先はありません。", flush=True)
-        key()
-        return
-    print("\n [0] この一覧を全て切断    [Esc] 戻る")
-    print("\n 接続後は Ctrl+B → w で移動")
-    print(f" Local に戻るか、未選択で{WAIT}秒経つと切断", flush=True)
-    choice = key()
+        if host != LOCAL and host in TARGETS:
+            row = find(rows, host)
+            if row is not None:
+                choices[num] = row
+    choice = key(choices)
     if choice == "0":
         for row in choices.values():
             if row["enabled"]:
@@ -172,9 +293,12 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         try:
             menu()
+        except (EOFError, KeyboardInterrupt):
+            pass
         except (OSError, ValueError, RuntimeError, sp.SubprocessError) as exc:
             print("\033[2J\033[H接続設定を変更できませんでした。")
             print((getattr(exc, "stderr", "") or str(exc)).strip()[-210:])
             print("\nSSHの接続先と認証を確認してください。\nキーを押すと戻ります。", flush=True)
-            key()
+            with terminal_input() as read:
+                read()
 {{ end -}}
