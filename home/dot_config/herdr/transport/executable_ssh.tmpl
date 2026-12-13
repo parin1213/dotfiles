@@ -1,0 +1,24 @@
+{{- $p := includeTemplate "profile" . | fromJson -}}
+#!/bin/sh
+# WSL の Herdr から登録済みの端末に接続するときだけ Windows 側の SSH を使う。
+# Herdr は -o 設定を並べてから -T 接続先 コマンド の順で渡す。
+read -r parent < "/proc/$PPID/comm" || parent=
+if [ "$parent" = herdr ]; then
+    skip=no
+    for arg do
+        if [ "$skip" = yes ]; then
+            skip=no
+            continue
+        fi
+        case "$arg" in
+            -o|-p|-l) skip=yes ;;
+            -C|-T|-n|--) ;;
+            {{ $p.herdr_targets | join "|" }})
+                exec /mnt/c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes \
+                    -o StrictHostKeyChecking=yes -o ConnectTimeout=6 "$@"
+                ;;
+            *) break ;;
+        esac
+    done
+fi
+exec /usr/bin/ssh "$@"

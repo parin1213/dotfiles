@@ -1,5 +1,8 @@
 {{- /* OS ごとに無視対象を切り替える（パスは $HOME 相対のターゲット） */ -}}
 {{- $p := includeTemplate "profile" . | fromJson -}}
+{{ if not (and $p.isWSL $p.herdr_targets) -}}
+.config/herdr/transport
+{{ end -}}
 {{ if not (or (eq $p.machine "raspi4") (eq $p.machine "surface-go3")) -}}
 .local/bin/herdr
 {{ end -}}
