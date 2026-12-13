@@ -258,8 +258,12 @@ def draw(choices, width, height):
     if choices:
         button(y, 2, half, " [0] 全て切断" if half >= 13 else "[0] 切断", "0", "1;97;48;5;60")
     button(y, 3 + half, area - half - 1, " [Esc] 戻る" if half >= 12 else "[Esc]", "\033", "1;97;48;5;60")
-    label(y + 2, 2, area, "移動は左のスペースをクリック / Ctrl+B w")
-    label(y + 3, 2, area, f"Localに戻るか、未選択で{WAIT}秒後に切断")
+    move = "左の一覧をクリック / Ctrl+B w" if area >= 29 else "移動 Ctrl+B w"
+    label(y + 2, 2, area, move)
+    if area >= 28:
+        label(y + 3, 2, area, f"Local復帰か未選択{WAIT}秒で切断")
+    else:
+        label(y + 3, 2, area, f"未選択{WAIT}秒で切断")
     return buttons
 
 
