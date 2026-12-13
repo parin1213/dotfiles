@@ -166,7 +166,6 @@ class Store:
 
 
 def make_server(store, port=8787, *, public_origin=None, tailnet_user=None):
-    static = Path(__file__).parent
     if bool(public_origin) != bool(tailnet_user):
         raise ValueError("HTTPSのoriginと本人のTailscaleログイン名を両方指定してください")
     if public_origin:
@@ -181,10 +180,10 @@ def make_server(store, port=8787, *, public_origin=None, tailnet_user=None):
         def log_message(self, *_):
             pass  # 健康データや入力値をアクセスログに残さない。
 
-        def send(self, status, body, mime="application/json; charset=utf-8"):
-            raw = body if isinstance(body, bytes) else body.encode("utf-8")
+        def send(self, status, body):
+            raw = body.encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", mime)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -210,18 +209,7 @@ def make_server(store, port=8787, *, public_origin=None, tailnet_user=None):
                 from sync_state import describe
                 state = describe()
                 return self.send(200, json.dumps({"steps": state["steps_connection"], **state, "storage": "Vaultへの新規保存", "sync": "Git同期の完了は未確認"}, ensure_ascii=False))
-            assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-                      "/sw.js": ("sw.js", "text/javascript"),
-                      "/icon-192.png": ("icon-192.png", "image/png"), "/icon-512.png": ("icon-512.png", "image/png"),
-                      "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json")}
-            if path not in assets:
-                return self.send(404, '{}')
-            name, mime = assets[path]
-            try:
-                body = (static / name).read_bytes()
-            except OSError:
-                return self.send(503, json.dumps({"error": "画面の配備が完了していません"}, ensure_ascii=False))
-            self.send(200, body, mime)
+            return self.send(404, '{}')
 
         def do_POST(self):
             origin = public_origin or f"http://127.0.0.1:{self.server.server_port}"
@@ -238,9 +226,9 @@ def make_server(store, port=8787, *, public_origin=None, tailnet_user=None):
                 result = store.save(json.loads(self.rfile.read(size)))
                 self.send(200, json.dumps(result, ensure_ascii=False))
             except (ValueError, TypeError, AttributeError, OverflowError):
-                self.send(400, json.dumps({"error": "入力を確認してください。同じIDの内容変更は保存できません。入力は画面に残っています。"}, ensure_ascii=False))
+                self.send(400, json.dumps({"error": "入力を確認してください。同じIDの内容変更は保存できません。"}, ensure_ascii=False))
             except OSError:
-                self.send(503, json.dumps({"error": "保存できませんでした。入力を残しているので、再度お試しください。"}, ensure_ascii=False))
+                self.send(503, json.dumps({"error": "保存できませんでした。再度お試しください。"}, ensure_ascii=False))
 
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
@@ -253,5 +241,5 @@ if __name__ == "__main__":
     parser.add_argument("--tailnet-user", help="許可する本人のTailscaleログイン名（完全一致）")
     args = parser.parse_args()
     service = make_server(Store(args.vault), args.port, public_origin=args.public_origin, tailnet_user=args.tailnet_user)
-    print(f"健康記録: http://127.0.0.1:{service.server_port} （歩数連携は未接続）")
+    print(f"健康記録の状態は http://127.0.0.1:{service.server_port}/api/status で確認できます")
     service.serve_forever()

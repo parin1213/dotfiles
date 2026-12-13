@@ -50,23 +50,6 @@ class RecordingTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         Store(self.root)
 
-    def test_missing_ui_returns_service_unavailable(self):
-        http = make_server(self.store, 0)
-        worker = threading.Thread(target=http.serve_forever, daemon=True)
-        worker.start()
-        try:
-            with patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
-                connection = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
-                connection.request("GET", "/")
-                response = connection.getresponse()
-                self.assertEqual(response.status, 503)
-                self.assertEqual(json.loads(response.read())["error"], "画面の配備が完了していません")
-                connection.close()
-        finally:
-            http.shutdown()
-            worker.join()
-            http.server_close()
-
     def test_dashboard_failure_reports_saved_record(self):
         with patch("server.refresh_dashboard", return_value="error"):
             result = self.store.save(self.record)
@@ -144,7 +127,7 @@ class RecordingTests(unittest.TestCase):
         worker.start()
         def request(method, headers):
             connection = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
-            connection.request(method, "/api/records" if method == "POST" else "/", json.dumps(self.record) if method == "POST" else None, headers)
+            connection.request(method, "/api/records" if method == "POST" else "/api/status", json.dumps(self.record) if method == "POST" else None, headers)
             response = connection.getresponse()
             status = response.status
             response.read()
@@ -177,22 +160,14 @@ class RecordingTests(unittest.TestCase):
             connection.close()
             return status, payload, received
         try:
-            status, body, headers = request("GET", "/")
+            status, body, headers = request("GET", "/api/status")
             self.assertEqual(status, 200)
-            self.assertIn("Lacia".encode(), body)
+            self.assertIn("steps_connection", json.loads(body))
             self.assertEqual(headers["Cache-Control"], "no-store")
-            self.assertEqual(request("GET", "/", headers={"Host": "evil.example"})[0], 403)
-            self.assertEqual(request("GET", "/server.py")[0], 404)
-            self.assertEqual(request("GET", "/api/status")[0], 200)
-            self.assertEqual(request("GET", "/sw.js")[0], 200)
-            status, manifest, _ = request("GET", "/manifest.webmanifest")
-            self.assertEqual(status, 200)
-            self.assertEqual(len(json.loads(manifest)["icons"]), 2)
-            for size in (192, 512):
-                status, image, _ = request("GET", f"/icon-{size}.png")
-                self.assertEqual(status, 200)
-                self.assertEqual(image[:8], b'\x89PNG\r\n\x1a\n')
-                self.assertEqual(int.from_bytes(image[16:20], 'big'), size)
+            self.assertEqual(request("GET", "/api/status", headers={"Host": "evil.example"})[0], 403)
+            for path in ("/", "/app.js", "/sw.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/server.py"):
+                with self.subTest(path=path):
+                    self.assertEqual(request("GET", path)[0], 404)
             payload = json.dumps(self.record)
             self.assertEqual(request("POST", "/api/records", payload, {"Content-Type": "application/json", "Origin": "https://evil.example"})[0], 403)
             self.assertEqual(request("POST", "/api/records", payload, {"Content-Type": "application/json"})[0], 403)
