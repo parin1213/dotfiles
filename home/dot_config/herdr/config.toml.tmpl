@@ -62,7 +62,7 @@ rows = [
 ]
 
 {{- $p := includeTemplate "profile" . | fromJson -}}
-{{ if has $p.machine (list "local-pc" "raspi4" "surface-go3") }}
+{{ if $p.herdr_targets }}
 # 接続先を選んだときだけ SSH を使う。スペースの移動は標準の Ctrl+B → w。
 [[keys.command]]
 key = "prefix+m"

@@ -17,6 +17,7 @@
 #   vault_sync    : Obsidian vault (~/obsidian-vault) の git 自動同期を OS スケジューラに
 #                   登録するか（Obsidian アプリ未起動でも走る。launchd/systemd/Scheduled Task）
 #   op            : 1Password CLI を native 導入（apt）するか
+#   herdr_targets : 既存の SSH 権限で接続を確認した端末。空なら接続メニューを出さない。
 #   op_interop    : op を Windows op.exe interop に寄せるか（WSL のみ true。common.sh も同じ列を読む）
 #   gui_apps      : GUI デスクトップアプリ（1Password app / Obsidian）を入れるか
 #   tailscale     : Tailscale を入れるか
@@ -48,6 +49,7 @@ interval_minutes = 60
 recent_days = 2
 
 [envs.win]                      # Windows ネイティブ（machine=local-pc）
+herdr_targets = ["surface-go3", "raspi4"]
 weight = "full"
 sudo_shared_auth_minutes = 0
 desktop_printing = true
@@ -71,6 +73,7 @@ tauri_build = false                  # Tauri ビルド依存は重い → 必要
 apps = []                       # win は winget が正本。app runner は未消費（将来用）
 
 [envs.wsl]                      # local-pc 上の WSL（machine=local-pc・kernel で判定）
+herdr_targets = ["surface-go3", "raspi4"]
 weight = "full"
 sudo_shared_auth_minutes = 0
 desktop_printing = true
@@ -94,6 +97,7 @@ tauri_build = true                   # Tauri 2(score-checker desktop)のビル�
 apps = []
 
 [envs.surface]                  # Surface Go 3（machine=surface-go3・GUI デスクトップ）
+herdr_targets = ["local-pc"]
 weight = "lite"
 # 同じユーザーの端末間で sudo 認証を共有する時間。0 の環境は設定対象外。
 sudo_shared_auth_minutes = 30
@@ -148,6 +152,7 @@ tauri_build = false                  # Tauri ビルド依存は重い → 必要
 apps = []
 
 [envs.raspi]                    # Raspberry Pi（machine=raspi4・slim・headless）
+herdr_targets = []
 weight = "slim"
 sudo_shared_auth_minutes = 0
 desktop_printing = true
@@ -171,6 +176,7 @@ tauri_build = false                  # Tauri ビルド依存は重い → 必要
 apps = ["homeassistant", "obsidian-mcp", "health-steps-sync"] # MCPはvault配置後に常駐登録する
 
 [envs.mac]                      # macOS（仕事用・現在未接続）
+herdr_targets = []
 weight = "full"
 sudo_shared_auth_minutes = 0
 desktop_printing = true
@@ -194,6 +200,7 @@ tauri_build = false                  # Tauri ビルド依存は重い → 必要
 apps = []
 
 [envs.linux]                    # 未分類の汎用 Linux（fallback・headless サーバ想定）
+herdr_targets = []
 weight = "full"
 sudo_shared_auth_minutes = 0
 desktop_printing = true

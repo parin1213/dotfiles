@@ -1,4 +1,5 @@
 {{- $p := includeTemplate "profile" . | fromJson -}}
+{{- if $p.herdr_targets -}}
 """Ctrl+B → m で選んだ端末を Local に戻るまで表示する。"""
 
 import json
@@ -9,6 +10,7 @@ import sys
 import time
 
 LOCAL = "{{ $p.machine }}"
+TARGETS = {{ $p.herdr_targets | toJson }}
 HOSTS = {"1": "local-pc", "2": "surface-go3", "3": "raspi4"}
 WINDOWS = os.name == "nt"
 WAIT = 90
@@ -64,11 +66,11 @@ def clients():
         finally:
             api.CloseHandle(w.HANDLE(handle))
     else:
-        output = sp.run(["ps", "-C", "herdr,ssh", "-o", "pid=,ppid=,comm="],
+        output = sp.run(["ps", "-C", "herdr,ssh,ssh.exe", "-o", "pid=,ppid=,comm="],
                         capture_output=True, text=True)
         rows = [line.split() for line in output.stdout.splitlines()]
     parents = {pid for pid, _, name in rows if name == "herdr"}
-    return {parent for _, parent, name in rows if parent in parents and name == "ssh"}
+    return {parent for _, parent, name in rows if parent in parents and name in {"ssh", "ssh.exe"}}
 
 
 def watch(ident):
@@ -101,17 +103,11 @@ def watch(ident):
             return
 
 
-def toggle(row, host):
-    if row and row["enabled"]:
+def toggle(row):
+    if row["enabled"]:
         machine("disable", row["id"])
         return
-    if row:
-        machine("enable", row["id"])
-    else:
-        machine("add", host, "--label", host, "--remote-session", "default")
-        row = find(profiles(), host)
-        if not row:
-            raise RuntimeError("登録した接続先を確認できませんでした。")
+    machine("enable", row["id"])
     # メニューを閉じても、今回の接続が終わるまで選択状態を確認する。
     try:
         sp.Popen(
@@ -141,26 +137,33 @@ def key():
 
 
 def menu():
+    # 接続可否の確認は配布時だけ。メニューを開くたびに端末を起こさない。
     rows = profiles()
+    choices = {}
     print(f" 接続元  {LOCAL}\n")
     for num, host in HOSTS.items():
-        if host == LOCAL:
+        if host == LOCAL or host not in TARGETS:
             continue
         row = find(rows, host)
-        action = "切断" if row and row["enabled"] else ("接続" if row else "未登録・SSH設定が必要")
+        if row is None:
+            continue
+        choices[num] = row
+        action = "切断" if row["enabled"] else "接続"
         print(f" [{num}] {host:14} {action}")
+    if not choices:
+        print(" 登録済みの接続先はありません。", flush=True)
+        key()
+        return
     print("\n [0] この一覧を全て切断    [Esc] 戻る")
     print("\n 接続後は Ctrl+B → w で移動")
-    print(" Local に戻るか、未選択で90秒経つと切断", flush=True)
+    print(f" Local に戻るか、未選択で{WAIT}秒経つと切断", flush=True)
     choice = key()
     if choice == "0":
-        for host in HOSTS.values():
-            row = find(rows, host)
-            if host != LOCAL and row and row["enabled"]:
+        for row in choices.values():
+            if row["enabled"]:
                 machine("disable", row["id"])
-    elif choice in HOSTS and HOSTS[choice] != LOCAL:
-        host = HOSTS[choice]
-        toggle(find(rows, host), host)
+    elif choice in choices:
+        toggle(choices[choice])
 
 
 if __name__ == "__main__":
@@ -174,3 +177,4 @@ if __name__ == "__main__":
             print((getattr(exc, "stderr", "") or str(exc)).strip()[-210:])
             print("\nSSHの接続先と認証を確認してください。\nキーを押すと戻ります。", flush=True)
             key()
+{{ end -}}

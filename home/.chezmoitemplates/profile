@@ -61,6 +61,7 @@
       "starship_label" (index $row "starship_label")
       "starship_color" (index $row "starship_color")
       "op" (index $row "op")
+      "herdr_targets" (index $row "herdr_targets")
       "op_interop" (index $row "op_interop")
       "gui_apps" (index $row "gui_apps")
       "tailscale" (index $row "tailscale")
