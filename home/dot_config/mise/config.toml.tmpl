@@ -65,6 +65,9 @@ windows_shim_mode = "hardlink"
 minimum_release_age_excludes = ["npm:@openai/codex", "claude-code"]
 {{ else -}}
 [tools]
+{{ if $p.isWSL -}}
+rust = "stable"
+{{ end -}}
 # --- 全 Unix 共通: precompiled・軽量。slim 機でもこれだけは入れる ---
 # chezmoi は必ず config に載せる（orphaned shim 化→mise が PATH フォールバックで
 # 別 shim に再入してハングするのを防ぐ。WSL は Windows 側 shim も PATH に漏れ特に踏みやすい）。
