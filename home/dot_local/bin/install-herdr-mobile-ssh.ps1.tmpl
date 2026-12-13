@@ -1,160 +1,76 @@
 {{- if eq .chezmoi.os "windows" -}}
 {{ printf "\uFEFF" -}}
-#Requires -Version 5.1
-# -ListPhones で端末IDを選び、管理者で -PhoneId <ID> を指定する。-Check は接続先の確認のみ。
-[CmdletBinding()]
-param(
-    [ValidatePattern('^[a-zA-Z0-9_-]{1,80}$')][string]$PhoneId,
-    [switch]$ListPhones,
-    [switch]$Check
-)
-
-# SYSTEM が実行する内容と端末IDはタスク内に保存し、ユーザーが書き換えられるファイルを実行しない。
-$repair = {
-    param([string]$PhoneId, [switch]$Check)
-    $ErrorActionPreference = 'Stop'
-    $block = 'Herdr-Tailscale-SSH-Block-Others'
-    $allow = 'Herdr-Tailscale-Android-SSH-Allow'
-    $netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
-    $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-
-    function Get-OneIPv4($addresses) {
-        $v4 = @($addresses | Where-Object { $_ -and ([ipaddress]$_).AddressFamily -eq 'InterNetwork' })
-        if ($v4.Count -ne 1) { throw 'IPv4 アドレスを一つに特定できません。' }
-        return ([ipaddress]$v4[0]).IPAddressToString
-    }
-
-    function Get-HerdrEndpoints {
-        $json = & $ts status --json
-        if ($LASTEXITCODE) { throw 'Tailscale の取得に失敗しました。' }
-        $state = $json | Out-String | ConvertFrom-Json
-        if ($state.BackendState -ne 'Running') { throw 'Tailscale が未接続です。' }
-        $listen = Get-OneIPv4 $state.Self.TailscaleIPs
-        if (-not (Get-NetIPAddress -InterfaceAlias Tailscale -IPAddress $listen -AddressFamily IPv4)) {
-            throw 'Tailscale の IPv4 が未設定です。'
-        }
-        $peer = @($state.Peer.PSObject.Properties.Value | Where-Object { $_.ID -ceq $PhoneId })
-        if ($peer.Count -ne 1 -or -not $peer[0].InNetworkMap -or $peer[0].Expired -or $peer[0].OS -ne 'android') {
-            throw '登録したスマホを一意に確認できません。'
-        }
-        $phone = Get-OneIPv4 $peer[0].TailscaleIPs
-        if ($phone -eq $listen -or $phone -notmatch '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.') {
-            throw 'スマホの Tailscale IPv4 が不正です。'
-        }
-        $service = Get-CimInstance Win32_Service -Filter 'Name = ''sshd'''
-        if ($service.State -ne 'Running' -or -not $service.ProcessId) { throw 'sshd が停止しています。' }
-        $sockets = Get-NetTCPConnection -State Listen -LocalPort 22 -OwningProcess $service.ProcessId
-        $backend = Get-OneIPv4 @($sockets.LocalAddress | Where-Object {
-            $_ -ne $listen -and $_ -ne '0.0.0.0' -and $_ -notlike '127.*'
-        })
-        return @{ Listen = $listen; Phone = $phone; Backend = $backend }
-    }
-
-    function Get-AdjacentIPv4([ipaddress]$address, [int]$offset) {
-        $bytes = $address.GetAddressBytes()
-        [array]::Reverse($bytes)
-        $bytes = [BitConverter]::GetBytes([uint32]([BitConverter]::ToUInt32($bytes, 0) + $offset))
-        [array]::Reverse($bytes)
-        return [ipaddress]::new($bytes).IPAddressToString
-    }
-
-    function Get-ProxyTarget($address) {
-        $rows = & $netsh interface portproxy show v4tov4
-        if ($LASTEXITCODE) { throw '転送設定の取得に失敗しました。' }
-        foreach ($row in $rows) {
-            $col = $row.Trim() -split '\s+'
-            if ($col[0] -eq $address -and $col[1] -eq '22') {
-                if ($col.Count -ne 4 -or $col[3] -ne '22') { throw '別の転送設定と競合しています。' }
-                return $col[2]
-            }
-        }
-    }
-
-    function Remove-HerdrProxy($address) {
-        & $netsh interface portproxy delete v4tov4 ('listenaddress=' + $address) listenport=22 protocol=tcp | Out-Null
-        if ($LASTEXITCODE) { throw '転送設定の解除に失敗しました。' }
-    }
-
-    function Test-HerdrListener($address) {
-        $ep = [Net.IPEndPoint]::new([ipaddress]$address, 22)
-        return [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() -contains $ep
-    }
-
-    if ($Check) { Get-HerdrEndpoints | Out-Null; return }
-    $store = 'PersistentStore'
-    $guard = Get-NetFirewallRule -PolicyStore $store -Name $block -ErrorAction SilentlyContinue
-    try {
-        $ip = Get-HerdrEndpoints
-        $listen = $ip.Listen
-        $phone = $ip.Phone
-        $target = Get-ProxyTarget $listen
-        $previous = $null
-        if ($guard) {
-            $previous = Get-OneIPv4 ($guard | Get-NetFirewallAddressFilter).LocalAddress
-        }
-        if ($target -and $previous -ne $listen) { throw '管理外の転送設定があります。' }
-        if ($previous -and $previous -ne $listen -and (Get-ProxyTarget $previous)) {
-            Remove-HerdrProxy $previous
-        }
-
-        # 他の SSH 許可規則があっても、登録したスマホ以外からの通信を拒否する。
-        $scope = @{
-            PolicyStore = $store; Direction = 'Inbound'; Profile = 'Any'; Enabled = 'True'
-            Protocol = 'TCP'; LocalPort = 22; LocalAddress = $listen
-        }
-        $others = @(('0.0.0.1-' + (Get-AdjacentIPv4 $phone -1)), ((Get-AdjacentIPv4 $phone 1) + '-255.255.255.254'))
-        foreach ($rule in @(
-            @{ Name = $block; Action = 'Block'; RemoteAddress = $others; InterfaceAlias = 'Any' }
-            @{ Name = $allow; Action = 'Allow'; RemoteAddress = $phone; InterfaceAlias = 'Tailscale' }
-        )) {
-            if (Get-NetFirewallRule -PolicyStore $store -Name $rule.Name -ErrorAction SilentlyContinue) {
-                Set-NetFirewallRule @scope @rule
-            } else {
-                New-NetFirewallRule @scope @rule -DisplayName $rule.Name | Out-Null
-            }
-        }
-        if ($target -eq $ip.Backend -and (Test-HerdrListener $listen)) { return }
-        if ($target) { Remove-HerdrProxy $listen }
-        & $netsh interface portproxy add v4tov4 ('listenaddress=' + $listen) listenport=22 ('connectaddress=' + $ip.Backend) connectport=22 protocol=tcp | Out-Null
-        if ($LASTEXITCODE) { throw '転送設定の登録に失敗しました。' }
-        for ($i = 0; $i -lt 10; $i++) {
-            if (Test-HerdrListener $listen) { return }
-            Start-Sleep -Seconds 1
-        }
-        throw '転送の待ち受けを確認できません。'
-    } catch {
-        # 解決失敗時には前回の許可先を残さない。次回の正常な照合で復旧する。
-        if (Get-NetFirewallRule -PolicyStore $store -Name $block -ErrorAction SilentlyContinue) {
-            Set-NetFirewallRule -PolicyStore $store -Name $block -Action Block -RemoteAddress Any -Enabled True
-        }
-        if (Get-NetFirewallRule -PolicyStore $store -Name $allow -ErrorAction SilentlyContinue) {
-            Disable-NetFirewallRule -PolicyStore $store -Name $allow
-        }
-        throw
-    }
-}
-
-if ($MyInvocation.InvocationName -eq '.') { return }
+#Requires -RunAsAdministrator
+# スマホの Tailscale IPv4 を -Phone で指定する。いずれかの IP が変わったら再実行する。
+param([Parameter(Mandatory)][ipaddress]$Phone)
 $ErrorActionPreference = 'Stop'
-if ($ListPhones) {
-    $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-    $json = & $ts status --json
-    if ($LASTEXITCODE) { throw 'Tailscale の端末一覧を取得できません。' }
-    $state = $json | Out-String | ConvertFrom-Json
-    $state.Peer.PSObject.Properties.Value | Where-Object { $_.OS -eq 'android' } | Select-Object HostName, ID
-    return
+
+function Get-OtherAddresses([ipaddress]$Phone) {
+    $bytes = $Phone.GetAddressBytes()
+    if ($bytes.Length -ne 4 -or $bytes[0] -ne 100 -or $bytes[1] -notin (64..127)) {
+        throw 'スマホの Tailscale IPv4 を指定してください。'
+    }
+    [array]::Reverse($bytes)
+    $number = [BitConverter]::ToUInt32($bytes, 0)
+    foreach ($offset in -1, 1) {
+        $adjacent = [BitConverter]::GetBytes([uint32]($number + $offset))
+        [array]::Reverse($adjacent)
+        $ip = [ipaddress]::new($adjacent).IPAddressToString
+        if ($offset -lt 0) { "0.0.0.1-$ip" } else { "$ip-255.255.255.254" }
+    }
 }
-if (-not $PhoneId) { throw '-ListPhones で端末IDを確認し、-PhoneId で指定してください。' }
-& $repair -PhoneId $PhoneId -Check
-if ($Check) { Write-Output 'PC、登録したスマホ、sshd の IPv4 を確認しました。'; return }
-$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw '登録には管理者権限が必要です。'
+
+# 他の SSH 許可規則があっても、この宛先ではスマホ以外を拒否する。
+$others = Get-OtherAddresses $Phone
+$listen = @(Get-NetIPAddress -InterfaceAlias Tailscale -AddressFamily IPv4 -AddressState Preferred)
+$sshd = Get-CimInstance Win32_Service -Filter "Name='sshd' AND State='Running'"
+if ($listen.Count -ne 1 -or -not $sshd.ProcessId) { throw 'Tailscale と sshd の起動を確認してください。' }
+$listen = $listen[0].IPAddress
+$sockets = Get-NetTCPConnection -State Listen -LocalPort 22 -OwningProcess $sshd.ProcessId
+$addresses = @($sockets.LocalAddress | Where-Object { $_ -match '^\d+\.' -and $_ -notmatch '^(0|127)\.' -and $_ -ne $listen })
+if ($addresses.Count -ne 1 -or $Phone.IPAddressToString -eq $listen) { throw '転送先またはスマホの IP が不正です。' }
+$backend = $addresses[0]
+
+$scope = @{
+    PolicyStore = 'PersistentStore'; Direction = 'Inbound'; Profile = 'Any'; Enabled = 'True'
+    Protocol = 'TCP'; LocalPort = 22; LocalAddress = $listen
+}
+foreach ($rule in @(
+    @{ Name = 'Herdr-Tailscale-SSH-Block-Others'; Action = 'Block'; RemoteAddress = $others; InterfaceAlias = 'Any' }
+    @{ Name = 'Herdr-Tailscale-Android-SSH-Allow'; Action = 'Allow'; RemoteAddress = $Phone.IPAddressToString; InterfaceAlias = 'Tailscale' }
+)) {
+    if (Get-NetFirewallRule -PolicyStore PersistentStore -Name $rule.Name -ErrorAction SilentlyContinue) {
+        Set-NetFirewallRule @scope @rule
+    } else {
+        New-NetFirewallRule @scope @rule -DisplayName $rule.Name | Out-Null
+    }
+}
+
+# SYSTEM が実行する処理はタスク内に保存する。正常に待ち受けている転送は切らない。
+$repair = {
+    param($listen, $backend)
+    $ErrorActionPreference = 'Stop'
+    $port = @{ LocalPort = 22; State = 'Listen' }
+    $netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
+    $expected = '^\s*' + [regex]::Escape($listen) + '\s+22\s+' + [regex]::Escape($backend) + '\s+22\s*$'
+    $proxy = & $netsh interface portproxy show v4tov4
+    if ($LASTEXITCODE) { throw '転送設定を取得できません。' }
+    if ($proxy -match $expected -and (Get-NetTCPConnection @port -LocalAddress $listen -ErrorAction SilentlyContinue)) { return }
+    $null = Get-NetIPAddress -InterfaceAlias Tailscale -IPAddress $listen
+    $sshd = Get-CimInstance Win32_Service -Filter 'Name = ''sshd'' AND State = ''Running'''
+    if (-not $sshd.ProcessId) { throw 'sshd が停止しています。' }
+    $null = Get-NetTCPConnection @port -LocalAddress $backend -OwningProcess $sshd.ProcessId
+
+    & $netsh interface portproxy delete v4tov4 ('listenaddress=' + $listen) listenport=22 | Out-Null
+    & $netsh interface portproxy add v4tov4 ('listenaddress=' + $listen) listenport=22 ('connectaddress=' + $backend) connectport=22 | Out-Null
+    if ($LASTEXITCODE) { throw 'SSH 転送の登録に失敗しました。' }
+    Start-Sleep -Seconds 2
+    $null = Get-NetTCPConnection @port -LocalAddress $listen
 }
 
 $taskName = 'Herdr-Tailscale-SSH'
 $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-$arguments = '-NoLogo -NoProfile -NonInteractive -Command "& {' + $repair.ToString() + '} ''' + $PhoneId + '''"'
+$arguments = '-NoProfile -NonInteractive -Command "& {' + $repair + '} ''' + $listen + ''' ''' + $backend + '''"'
 $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments
 $subscription = @'
 <QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"><Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[EventID=10000] and EventData[Data[@Name='Name']='Tailscale']]</Select></Query></QueryList>
@@ -164,5 +80,5 @@ $connected = New-CimInstance -CimClass $eventClass -ClientOnly -Property @{ Enab
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @((New-ScheduledTaskTrigger -AtStartup), $connected) -Settings $settings -User 'SYSTEM' -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
-Write-Output '起動時と Tailscale 接続時にスマホ専用の SSH 転送を更新するタスクを登録しました。'
+Write-Output '起動時と Tailscale 接続時の SSH 転送復旧を登録しました。'
 {{ end -}}
