@@ -1,9 +1,6 @@
 ---
 name: dependabot-sweep
-description: |
-  Dependabot / Renovate 等の bot PR を一括処理する依頼（「dependabot を順次処理して」「bot PR をマージして」）を
-  受けたときに必ず参照する。repo 規約の確認、CI 確認、lock 競合を避けた逐次マージ、major 失敗時の対処を定める。
-  2 セッションで同型の長い手順を口頭再発明していたことに基づく（2026-06）。
+description: Dependabot や Renovate の依存更新 PR をまとめて確認・処理するときに使う。
 ---
 
 # bot PR 一括処理
@@ -25,8 +22,7 @@ description: |
      - GitHub contents API での直接コミットは auto 分類器に拒否される。**ローカル clone → commit → push** で積む。
 5. **セキュリティアラート**は PR 処理と別枠で確認（`gh api repos/{owner}/{repo}/dependabot/alerts`）。
    transitive の場合は overrides（pnpm `overrides`）で対処した実績あり。
-6. **完了報告**: repo ごとに「マージ N 件 / スキップ N 件（理由）」＋ main CI の最終状態。
-   スキップ分は [判断待ち] として冒頭に分離。
+6. マージ後の CI を確認し、未処理の PR は理由を記録する。
 
 ## 禁止
 

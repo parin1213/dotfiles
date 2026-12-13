@@ -16,12 +16,11 @@
   - foreground で回す（WSL の background は distro アイドル終了で死ぬ）。一時ファイルは HOME(ext4)
 - 昇格（UAC / gsudo）が要る操作は実行前に「UAC が出ます」と予告してから実行する（不在時に出すとキャンセルされる）。ユーザー不在なら保留。
 {{- else if $p.isWSL }}
-- **このマシン = `local-pc` の WSL（Ubuntu・full）**。ログインシェルは zsh。
+- **このマシン = `local-pc` の WSL（Ubuntu・{{ $p.weight }}）**。ログインシェルは zsh。
 - dotfiles は `~/src/dotfiles`（git で同期）。`chezmoi apply` で配置。
-- bash 前提のツール（git-sweep / codex 等）はこの WSL 内で実行する（Windows ネイティブは codex sandbox が動かない）。
 - WSL 固有の癖: Windows 側 mise shim が PATH に漏れる／一時ファイルは ext4（HOME）に置く。
 {{- else if eq $p.machine "raspi4" }}
-- **このマシン = `{{ $p.machine }}`（Raspberry Pi・slim）**。素のシェル用途。
+- **このマシン = `{{ $p.machine }}`（Raspberry Pi・{{ $p.weight }}）**。素のシェル用途。
 - 重いランタイム（ruby/python/node/dotnet 等）は入れない（mise は軽量ツールのみ）。必要時だけ個別に `mise use`。
 - dotfiles は `~/src/dotfiles`（bundle 経由で同期）。`chezmoi apply` で配置。
 {{- else if eq $p.os "linux" }}
@@ -29,7 +28,7 @@
 {{- if eq $p.weight "slim" }}
 - slim 機（素のシェル用途）。重いランタイムは入れない（mise は軽量ツールのみ）。必要時だけ個別に `mise use`。
 {{- else if eq $p.weight "lite" }}
-- lite 機（低スペック）。agent core（node/python/claude-code/codex 等）までは入るが、重い/クラウド系（ruby/dotnet/gcloud/awscli/terraform）は除外。必要時だけ個別に `mise use`。
+- lite 機ではエージェントの実行環境を中心に導入する。追加のツールは必要に応じて `mise use` で入れる。
 {{- end }}
 - dotfiles は `~/src/dotfiles`（git で同期）。`chezmoi apply` で配置。
 {{- else if eq $p.os "darwin" }}
@@ -45,7 +44,7 @@
 - **`raspi4`** (raspi4.local): 素のシェル。`ssh raspi4 <cmd>` で非対話コマンド実行可（接続情報は要設定）。
 {{ end -}}
 {{- if ne $p.machine "surface-go3" -}}
-- **`surface-go3`**: Ubuntu（slim）。`ssh surface-go3 <cmd>`（接続情報は要設定）。
+- **`surface-go3`**: Ubuntu（{{ .envs.surface.weight }}）。`ssh surface-go3 <cmd>`（接続情報は要設定）。
 {{ end -}}
 - **AWS SSM (`i-*` / `mi-*`)**: SSM `start-session` の ProxyCommand 経由。aws-cli / SSM プラグインと認証情報のセットアップが別途必要。
 

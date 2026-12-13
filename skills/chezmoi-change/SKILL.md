@@ -1,9 +1,6 @@
 ---
 name: chezmoi-change
-description: |
-  環境設定（dotfiles / シェル / エディタ / エージェント指示 / mise / starship / WT / zellij 等）を変更するときに必ず参照する。
-  source 特定 → 編集 → apply → 検証 → 配布の定型フローと、実体直編集・ハング・グリフ消失・BOM の罠を定める。
-  「実体を直接編集しない」ルールが即修正の局面で 4 回破られた実績（2026-06）への手順的な対策。
+description: dotfiles、シェル、エディタ、エージェントの設定を変更するときや、mise の検証エラーを調べるときに使う。
 ---
 
 # chezmoi 環境変更の定型フロー
@@ -41,4 +38,10 @@ chezmoi managed <path>   # 管理下か確認（chezmoi source-path <path> で s
 - **配布の王道: commit → push → 各環境で pull ＋ apply**（「必ず順守せよ」）。SSH で実体を直接いじらない。
   全環境配布は `distribute.ps1`（確認だけは `-DryRun`、OS パッケージまで上げるのは `-Full`）。
   sudo 事情: raspi4 のみ NOPASSWD。surface-go3 / WSL で sudo が要る手順は `! ssh -t ...` をユーザーに案内。
-- 変更したら配布まで行うか、「配布は保留（理由）」を報告に明記する（配布忘れが摩擦になった実績）。
+- 依頼された範囲に配布し、各環境で反映を確認する。
+
+## mise の aqua ツールが attestation の検証で更新できないとき
+
+1. aqua-registry の対象バージョンの自動更新 PR と CI を確認し、同じ検証エラーが再現するか調べる。
+2. 切り分けが必要な場合に限り、対象を絞って `MISE_AQUA_GITHUB_ATTESTATIONS=false mise up <tool>` で確認する。全ツールの検証を設定で無効にしない。
+3. 検証を通過した直近のバージョンに固定し、mise の設定に固定日と解除条件を書く。上流の修正後に通常の検証を有効にしたまま更新を確かめる。

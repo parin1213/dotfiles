@@ -42,7 +42,7 @@ jq = "latest"
 yq = "latest"
 gitleaks = "latest"
 # サプライチェーン L3: 全言語の lockfile(npm/PyPI/cargo/gem/nuget/go) を OSV/GHSA と突合。
-# 詳細方針は ~/.claude/CLAUDE.md「サプライチェーンセキュリティ」。
+# 詳細方針は skills/supply-chain-security/SKILL.md。
 osv-scanner = "latest"
 yt-dlp = "latest"
 # zstd: 大型ローカルアーカイブ (D:\dev\aws\s3 の backup.tar.zst 等) の解凍/作成に使う。
@@ -61,7 +61,7 @@ yt-dlp = "latest"
 windows_shim_mode = "hardlink"
 # codex / claude-code は OpenAI / Anthropic の一次配布 CLI で日次リリースが多く、
 # L2 cooldown(既定 24h) を待つと常に 1 日遅れる。信頼できる発行元なので両者だけ cooldown を
-# 外して即最新を掴む。他ツールは cooldown を維持する（詳細は CLAUDE.md「サプライチェーン L2」）。
+# 外して即最新を掴む。他ツールは cooldown を維持する（詳細は skills/supply-chain-security/SKILL.md）。
 minimum_release_age_excludes = ["npm:@openai/codex", "claude-code"]
 {{ else -}}
 [tools]
@@ -75,7 +75,7 @@ gitleaks = "latest"
 # pre-commit: グローバル git hook が全リポで呼ぶ。config に載せないと prune で実体が消えて
 # hook ごと落ちる（brew 版に暗黙で依存していた状態を解消した）。
 pre-commit = "latest"
-# サプライチェーン L3: 全言語の lockfile を OSV/GHSA と突合（詳細は CLAUDE.md「サプライチェーンセキュリティ」）。
+# サプライチェーン L3: 全言語の lockfile を OSV/GHSA と突合（詳細は skills/supply-chain-security/SKILL.md）。
 osv-scanner = "latest"
 # yt-dlp: Somen 動画の目標ステ追従 (score-checker の somen-target-followup スキル) が WSL 経由で呼ぶ。
 # 未記載だと install 実体があっても shim が "No version is set" で死ぬ (2026-07-15)。
@@ -155,7 +155,7 @@ duckdb = "latest"
 ruby.compile = false
 # codex / claude-code は OpenAI / Anthropic の一次配布 CLI で日次リリースが多く、
 # L2 cooldown(既定 24h) を待つと常に 1 日遅れる。信頼できる発行元なので両者だけ cooldown を
-# 外して即最新を掴む。他ツールは cooldown を維持する（詳細は CLAUDE.md「サプライチェーン L2」）。
+# 外して即最新を掴む。他ツールは cooldown を維持する（詳細は skills/supply-chain-security/SKILL.md）。
 minimum_release_age_excludes = ["npm:@openai/codex", "claude-code"]
 
 [env]

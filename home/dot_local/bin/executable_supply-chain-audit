@@ -3,7 +3,7 @@
 #   1) Shai-Hulud 系 IOC ファイル/文字列の grep
 #   2) lockfile を osv-scanner で OSV/GHSA と突合（マルウェア MAL- / 既知脆弱性）
 #   3) gitleaks で秘密漏洩（--redact で値は伏せる）
-# 詳細方針: ~/.claude/CLAUDE.md「サプライチェーンセキュリティ」。
+# 詳細方針: skills/supply-chain-security/SKILL.md。
 # 使い方: supply-chain-audit [DIR]
 set -u
 

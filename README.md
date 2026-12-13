@@ -58,28 +58,45 @@ exec zsh -l       # 反映（Windows は新しい PowerShell を開く）
 
 ## アーキテクチャ
 
-### 2 フェーズ（provision / restore）
+### 導入と設定
 
-- **provision** = `install/`（`bootstrap` dispatcher ＋ OS 別スクリプト）：mise で入らない **OS ネイティブ層**だけを入れる。
-- **restore** = `chezmoi apply`：設定ファイルを配置し、CLI/ランタイムの `mise install`（`run_onchange`）と
-  fzf-tab の clone（`.chezmoiexternal.toml`）を **apply 中に自動実行**。
-
-### 3 層モデル
-
-| 層 | 担当 | 例 |
+| 対象 | 担当 | 内容 |
 |---|---|---|
-| OS ネイティブ | `install/{linux,macos,windows}` | mise 本体・git・ビルド土台・zsh・ghostty / Terminal・フォント |
-| CLI / ランタイム | **mise** | node / python / ruby / deno / rust / gh / rg / fd / eza / zoxide / starship … |
-| 設定・プラグイン・画像 | **chezmoi** | dotfiles・fzf-tab・背景画像 |
+| OS の準備 | `install/bootstrap` または `bootstrap.ps1` | OS 別のスクリプトでパッケージやサービスを導入する |
+| CLI とランタイム | mise | 環境に応じてツールを選び、chezmoi の `run_onchange` で導入する |
+| 設定とプラグイン | `chezmoi apply` | テンプレートを展開し、設定ファイルや fzf-tab を配置する |
+| Linux のアプリ | `install/linux.sh` の末尾 | `DF_APPS` に挙げたアプリごとに `install/apps/<name>.sh` を実行する |
 
-### OS / ホスト判定
+### 環境ごとの値が決まるまで
 
-- OS 分岐：`{{ .chezmoi.os }}`（`windows` / `darwin` / `linux`）。
-- WSL 判定：`.chezmoi.kernel.osrelease` に `microsoft` を含むか。
-- **Raspberry Pi 判定：hostname が `raspi*`**（OS は Debian でも Pi として扱う）。
-- これら判定は `home/.chezmoitemplates/profile`（中央リゾルバ）に集約。env→設定値・能力フラグは
-  `home/.chezmoidata.toml` の正本表に全列挙し、consumer（mise / starship / ghostty / **bootstrap**）は
-  読むだけ。bootstrap は `profile-env` partial を `chezmoi execute-template` で `DF_*` に落として読む。
+```text
+OS・カーネル・ホスト名
+  ↓
+home/.chezmoitemplates/profile で machine と env を決定
+  ↓
+home/.chezmoidata.toml の [envs.<env>] から値を取得
+  ├─ chezmoi テンプレート → mise、Starship、Ghostty、エージェント指示
+  └─ profile-env → DF_* 環境変数 → install/linux.sh → サービスとアプリ
+```
+
+`machine` はホスト名の表記ゆれをまとめた端末名で、表示や SSH の自己参照判定に使う。
+同じ `local-pc` でも Windows と WSL では `env` が異なる。`profile` はカーネルのリリース名で WSL を識別する。
+
+### 設定の追加先
+
+| 追加するもの | 手順 |
+|---|---|
+| マシン | `profile` でホスト名から `machine` と `env` を決め、`home/.chezmoidata.toml` に対応する環境の設定を揃える |
+| CLI | `home/dot_config/mise/config.toml.tmpl` で対象 OS と `weight` に合う箇所へ追加する |
+| OS パッケージ | `install/packages/` の `apt.txt`、`Brewfile`、`winget-packages.json` を編集する |
+| Linux のサービス | 各環境の設定にフラグを追加し、`profile` と `profile-env` を経由して `install/linux.sh` で `DF_*` を読む |
+| Linux のアプリ | `install/apps/<name>.sh` を用意し、対象環境の `apps` に名前を追加する。Docker などの前提機能も有効にする |
+| 共通のエージェント指示 | `home/.chezmoitemplates/agents-common.md` を編集する |
+| 自作スキル | `skills/<name>/SKILL.md` を作成し、`skills/manifest.toml` に登録する。必要なコマンドは `requires` で指定する |
+
+Ghostty の文字サイズは、パネルの解像度を OS の表示倍率で割った論理解像度を基に選ぶ。
+例えば Surface Go 3 では 150% 表示で約 1280×853 になるため 16 pt にする。
+大画面で約 3072×1728 を使える環境では 24 pt を目安にする。値は各環境の `ghostty_font_size` に置く。
 
 ---
 
@@ -130,12 +147,13 @@ chezmoi diff && chezmoi apply          # 差分確認 → 反映
 ### 全環境へ配る（local-pc から）
 
 1 台で直したら、`distribute`（= repo 直下 `distribute.ps1`／`~/.local/bin` shim 経由でどこでも）で
-push → 各環境 pull + `chezmoi apply` を一括実行する。`-DryRun` で「何が来て何が変わるか」だけ確認できる。
+push → 各環境 pull + `chezmoi apply --force` を一括実行する。保持する設定は実行前にソースへ取り込む。`-DryRun` で「何が来て何が変わるか」だけ確認できる。
 
 ```powershell
 distribute -DryRun                 # 確認のみ（incoming commit と chezmoi 差分。変更しない）
 distribute                         # push → 全環境 pull + apply
 distribute -Only surface-go3,wsl   # 対象環境を限定
+distribute -Full                   # OS パッケージ、mise、bootstrap も更新
 distribute -NoPush                 # push 済みのとき（pull + apply だけ）
 ```
 
@@ -154,9 +172,11 @@ distribute -NoPush                 # push 済みのとき（pull + apply だけ�
 
 ### mise ツールセット
 
-- **全 OS 共通の軽量 CLI**：`rg` / `fd` / `eza` / `zoxide` / `starship` / `gh` / `jq` / `yq` / `gitleaks` / `ast-grep` / `herdr` / `chezmoi`。
-- **raspi 以外**はこれに加えてフルセット：`node` / `python` / `ruby` / `deno` / `rust` / `terraform` / `dotnet` / `gcloud` / `aws-cli` / npm・pipx パッケージ等。
-- **raspi は slim**（hostname `raspi*` で自動）。コンパイル系（ruby/python）や大型 DL（dotnet/gcloud）を除外。
+Unix では端末の用途と資源に合わせて `weight` を選ぶ。Windows は専用の設定を使う。
+
+- `slim` は Raspberry Pi など、シェルと軽量 CLI を使う環境向け。
+- `lite` は Surface Go 3 など、Node.js、Python、Claude Code、Codex を使う環境向け。
+- `full` は WSL など、開発用のランタイムやクラウド CLI も使う環境向け。
 - mise config は全 OS 管理（Windows は `config.toml.tmpl` の raw 文字列で `{{ version }}` 記法の衝突を回避）。
 
 ### プロンプト（starship）
@@ -171,13 +191,13 @@ distribute -NoPush                 # push 済みのとき（pull + apply だけ�
 
 ### エージェント指示（.agents / Claude / Codex）
 
-共通指示の正本は `home/.chezmoitemplates/agents-common.md`。各ツールの指示は、これと環境固有 partial
+共通指示は `home/.chezmoitemplates/agents-common.md` にまとめる。各ツールの指示は、これと環境固有 partial
 （`agents-env.md`）を `includeTemplate` で合成して生成する。
 
 | 出力 | 構成 |
 |---|---|
 | `~/.agents/AGENTS.md` | 共通 ＋ 環境固有 |
-| `~/.claude/CLAUDE.md` | 共通 ＋ 環境固有 ＋ Claude 固有（rate limit / permissions / モデル運用） |
+| `~/.claude/CLAUDE.md` | 共通 ＋ 環境固有 ＋ Claude 固有（権限設定など） |
 | `~/.codex/AGENTS.md` | 共通 ＋ 環境固有 ＋ Codex 固有 |
 
 共通指示を直す → `agents-common.md` を編集 → `chezmoi apply`（全ツールへ波及）。

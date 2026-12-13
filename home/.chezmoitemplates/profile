@@ -9,7 +9,7 @@
 
   返すフィールド:
     os                : windows/linux/darwin
-    isWSL             : bool（WSL 固有の癖: PATH 漏れ / codex sandbox 不可 / tmp は ext4）
+    isWSL             : bool（WSL 固有の癖: PATH 漏れ / tmp は ext4）
     machine           : 物理マシンの正規ラベル（hostname のばらつき吸収。SSH 自己参照等の分岐キー）
     env               : win/wsl/surface/raspi/mac/linux（設定表 envs のキー）
     weight / ghostty_font_size / starship_label / starship_color : envs.<env> の行から

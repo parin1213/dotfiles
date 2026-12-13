@@ -1,10 +1,6 @@
 ---
 name: vault-capture
-description: |
-  汎用エンジニアリング知見（技術的ハマりどころ・価値判断の抽象化・公開可能レベルのエッセイ / Blog 素材）を
-  個人 Obsidian vault（~/obsidian-vault）に記録するときに必ず参照する。
-  「vault に記録して」「これ学びとして残して」「ハマりどころをメモしておいて」「ブログ素材にして」等で発火。
-  業務セッション由来の内容は sanitization（抽象化）を通してから書く。
+description: 技術的な学びやブログの素材を個人の Obsidian vault に記録するときに使う。
 ---
 
 # vault への知見記録の定型フロー

@@ -242,24 +242,25 @@ type = "own"
 [[skill]]
 name = "pr-description-style"
 type = "own"
-# 自作（2026-07-02）。AI が書いた PR 本文への本人の微修正（grooves/ca-matching-skill#29）から
-# 文体・節構成の好みを抽出した PR 特化スキル。japanese-tech-writing の上書き層として併用する。
-# 好みが変わったら SKILL.md の規範と例を直接更新する。
+# 日本語の PR 本文とレビュー依頼文。
 
-# --- 自作: 会話履歴監査（2026-07-07、全 47 セッション分析）から抽出した運用スキル群 ---
-# 根拠と発動条件は各 SKILL.md の description に記載。運用で新知見が出たら SKILL.md を直接更新する。
+[[skill]]
+name = "feedback-pdca"
+type = "own"
+
+[[skill]]
+name = "supply-chain-security"
+type = "own"
 
 [[skill]]
 name = "overnight-autonomy"
 type = "own"
-# 夜間・長時間自走の運用規範（完遂・rate limit 監視・STATE.md・再開フォールバック・朝の引き継ぎ様式）。
-# /loop の勝手終了×4 と limit 死→手動「つづけて」×10 が最大級の摩擦だったことへの対策。
+# 夜間自走の終了条件、Claude Code の利用上限と再開手順。
 
 [[skill]]
 name = "subagent-review"
 type = "own"
-# サブエージェント委譲時の必須要素と成果物検収チェックリスト。
-# 空洞テスト・架空 fixture・誤った否定結論の鵜呑みが本番到達の手戻りを起こしたことへの対策。
+# 委譲の範囲と成果物の検収。
 
 [[skill]]
 name = "dependabot-sweep"
@@ -282,18 +283,12 @@ requires = "chezmoi"
 [[skill]]
 name = "review-axes"
 type = "own"
-# 自作（2026-08-11）。提出前の自己点検とレビューの 8 観点を手順化したもの。
-# 2024-06 以降の PR レビュー履歴（受けた指摘・出した指摘・bot/lint の指摘）から、
-# 繰り返し出ている型の指摘を観点と手順に落としてある。
-# 観点が増減したら SKILL.md を直接更新する。
+# コードレビューや自己点検で変更に応じて選ぶ観点。
 
 [[skill]]
 name = "doc-writing"
 type = "own"
-# 自作（2026-07-07）。voice-trace（同日作の文体トレーススキル）を、本人実文書コーパス 44 件の
-# 深読み分析で「一般原則＋ジャンル別の型＋本人の声」の3層に再設計したもの。
-# SKILL.md=原則とワークフロー / references/genres.md=ジャンル別の型 / voice.md=語彙・記法・反面リスト /
-# corpus.md=一次資料の所在。すべて観測値なので、本人の新しい手書き文書と答え合わせして更新する。
+# 本人の文体と、文書の種類に応じた構成例。
 
 [[skill]]
 name = "vault-capture"
