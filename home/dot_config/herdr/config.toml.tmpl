@@ -60,3 +60,24 @@ rows = [
   ["state_icon", { token = "$topic", fg = "#7dcfff", bold = true }],
   [{ token = "workspace", fg = "#565f89", dim = true }, { token = "branch", fg = "#565f89", dim = true }, "git_status"],
 ]
+
+{{- $p := includeTemplate "profile" . | fromJson -}}
+{{ if has $p.machine (list "local-pc" "raspi4" "surface-go3") }}
+# 接続先を選んだときだけ SSH を使う。スペースの移動は標準の Ctrl+B → w。
+[[keys.command]]
+key = "prefix+m"
+type = "popup"
+description = "端末を接続・切断"
+{{ if eq .chezmoi.os "windows" -}}
+command = 'python -I -X utf8 "%USERPROFILE%\.config\herdr\machines.py"'
+{{ else -}}
+command = 'exec /usr/bin/python3 -I -X utf8 "$HOME/.config/herdr/machines.py"'
+{{ end -}}
+width = 54
+height = 12
+{{ if eq .chezmoi.os "linux" }}
+# 切断後に Herdr の共用 SSH 接続を残さない。
+[remote]
+manage_ssh_config = false
+{{ end -}}
+{{ end }}

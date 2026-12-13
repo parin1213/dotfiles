@@ -1,0 +1,176 @@
+{{- $p := includeTemplate "profile" . | fromJson -}}
+"""Ctrl+B → m で選んだ端末を Local に戻るまで表示する。"""
+
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+import time
+
+LOCAL = "{{ $p.machine }}"
+HOSTS = {"1": "local-pc", "2": "surface-go3", "3": "raspi4"}
+WINDOWS = os.name == "nt"
+WAIT = 90
+
+
+def machine(*args):
+    # 非対話で呼び出し、インストールやサーバー停止の確認には応答しない。
+    return sp.run(
+        ["herdr", "machine", *args], check=True, timeout=40,
+        stdin=sp.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+        creationflags=sp.CREATE_NO_WINDOW if WINDOWS else 0,
+    ).stdout
+
+
+def profiles():
+    return {p["id"]: p for p in json.loads(machine("list", "--json"))}
+
+
+def find(rows, host):
+    return next((p for p in rows.values()
+                 if p["target"] == host and p["session"] == "default"), None)
+
+
+def clients():
+    # 端末を閉じても selected は残るため、SSH を使う Herdr のプロセスを確認する。
+    # コマンド引数は読まず、プロセス名と親子関係だけを調べる。
+    if WINDOWS:
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        class Entry(c.Structure):
+            _fields_ = [
+                ("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
+                ("heap", c.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+                ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD),
+                ("name", w.WCHAR * 260),
+            ]
+
+        api = c.WinDLL("kernel32")
+        api.CreateToolhelp32Snapshot.restype = w.HANDLE
+        handle = api.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+        if handle == w.HANDLE(-1).value:
+            return None
+        entry = Entry()
+        entry.size = c.sizeof(entry)
+        rows = []
+        try:
+            ok = api.Process32FirstW(w.HANDLE(handle), c.byref(entry))
+            while ok:
+                if entry.name.lower() in {"herdr.exe", "ssh.exe"}:
+                    rows.append((entry.pid, entry.parent, entry.name.lower()[:-4]))
+                ok = api.Process32NextW(w.HANDLE(handle), c.byref(entry))
+        finally:
+            api.CloseHandle(w.HANDLE(handle))
+    else:
+        output = sp.run(["ps", "-C", "herdr,ssh", "-o", "pid=,ppid=,comm="],
+                        capture_output=True, text=True)
+        rows = [line.split() for line in output.stdout.splitlines()]
+    parents = {pid for pid, _, name in rows if name == "herdr"}
+    return {parent for _, parent, name in rows if parent in parents and name == "ssh"}
+
+
+def watch(ident):
+    deadline = time.monotonic() + WAIT
+    visited = False
+    initial = None
+    last_live = 0
+    while True:
+        time.sleep(1.5)
+        row = profiles().get(ident)
+        if not row or not row["enabled"]:
+            return
+        if row["selected"]:
+            visited = True
+            now = time.monotonic()
+            if now - last_live >= 6:
+                # 登録は全画面で共有される。接続時に開いていた画面が減ったら切断する。
+                live = clients()
+                if live is None:
+                    continue
+                if initial is None:
+                    initial = live or None
+                if not initial or initial <= live:
+                    last_live = now
+                elif now - last_live >= 12:
+                    machine("disable", ident)
+                    return
+        elif visited or time.monotonic() >= deadline:
+            machine("disable", ident)
+            return
+
+
+def toggle(row, host):
+    if row and row["enabled"]:
+        machine("disable", row["id"])
+        return
+    if row:
+        machine("enable", row["id"])
+    else:
+        machine("add", host, "--label", host, "--remote-session", "default")
+        row = find(profiles(), host)
+        if not row:
+            raise RuntimeError("登録した接続先を確認できませんでした。")
+    # メニューを閉じても、今回の接続が終わるまで選択状態を確認する。
+    try:
+        sp.Popen(
+            [sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), "--watch", row["id"]],
+            stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+            start_new_session=not WINDOWS,
+            creationflags=sp.CREATE_NO_WINDOW if WINDOWS else 0,
+        )
+    except OSError:
+        machine("disable", row["id"])
+        raise
+
+
+def key():
+    if WINDOWS:
+        import msvcrt
+        return msvcrt.getwch()
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        return sys.stdin.read(1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+
+
+def menu():
+    rows = profiles()
+    print(f" 接続元  {LOCAL}\n")
+    for num, host in HOSTS.items():
+        if host == LOCAL:
+            continue
+        row = find(rows, host)
+        action = "切断" if row and row["enabled"] else ("接続" if row else "未登録・SSH設定が必要")
+        print(f" [{num}] {host:14} {action}")
+    print("\n [0] この一覧を全て切断    [Esc] 戻る")
+    print("\n 接続後は Ctrl+B → w で移動")
+    print(" Local に戻るか、未選択で90秒経つと切断", flush=True)
+    choice = key()
+    if choice == "0":
+        for host in HOSTS.values():
+            row = find(rows, host)
+            if host != LOCAL and row and row["enabled"]:
+                machine("disable", row["id"])
+    elif choice in HOSTS and HOSTS[choice] != LOCAL:
+        host = HOSTS[choice]
+        toggle(find(rows, host), host)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--watch":
+        watch(sys.argv[2])
+    elif len(sys.argv) == 1:
+        try:
+            menu()
+        except (OSError, ValueError, RuntimeError, sp.SubprocessError) as exc:
+            print("\033[2J\033[H接続設定を変更できませんでした。")
+            print((getattr(exc, "stderr", "") or str(exc)).strip()[-210:])
+            print("\nSSHの接続先と認証を確認してください。\nキーを押すと戻ります。", flush=True)
+            key()
