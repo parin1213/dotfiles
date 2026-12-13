@@ -47,8 +47,10 @@ if ($miseExe) {
     }
 }
 
-# starship プロンプト（未導入でも壊れないよう gate）。
-if (Get-Command starship -ErrorAction SilentlyContinue) {
+# VS Code内は現在パスだけを表示し、通常のターミナルではStarshipを使う。
+if ($env:TERM_PROGRAM -eq 'vscode') {
+    . (Join-Path $PSScriptRoot 'vscode-prompt.ps1')
+} elseif (Get-Command starship -ErrorAction SilentlyContinue) {
     Invoke-Expression (& { (starship init powershell | Out-String) })
 }
 

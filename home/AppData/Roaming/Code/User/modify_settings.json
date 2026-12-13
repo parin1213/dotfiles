@@ -1,0 +1,27 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- $settings := fromJsonc (.chezmoi.stdin | default "{}") -}}
+{{- $defaults := fromJson `{
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true,
+    "editor.insertSpaces": true,
+    "editor.tabSize": 2
+  },
+  "rust-analyzer.check.command": "check",
+  "rust-analyzer.checkOnSave": true,
+  "rust-analyzer.inlayHints.chainingHints.enable": false,
+  "rust-analyzer.inlayHints.closingBraceHints.enable": false,
+  "rust-analyzer.inlayHints.genericParameterHints.const.enable": false,
+  "rust-analyzer.inlayHints.parameterHints.enable": false,
+  "rust-analyzer.inlayHints.typeHints.enable": false,
+  "rust-analyzer.rustfmt.extraArgs": [
+    "--config",
+    "tab_spaces=2"
+  ],
+  "terminal.integrated.env.windows": {
+    "TERM": "xterm-256color",
+    "VSCODE_PROJECT_ROOT": "${workspaceFolder}"
+  }
+}` -}}
+{{- $merged := mergeOverwrite $settings $defaults -}}
+{{ $merged | toPrettyJson }}
