@@ -22,7 +22,8 @@ NOW = datetime(2026, 11, 6, 12, tzinfo=timezone.utc)
 
 class SyncTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        # WSL から Windows 側のリポジトリで実行しても、権限を検証できる一時領域を使う。
+        self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "ログ").mkdir()
         (self.root / ".git").mkdir()
