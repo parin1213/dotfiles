@@ -1,0 +1,12 @@
+{{- /* Windows の Stream Deck 接続監視。権限は通常ユーザー、画面を出さず毎分実行する。 */ -}}
+{{ if eq .chezmoi.os "windows" -}}
+# script hash: {{ include "dot_local/bin/streamdeck-heal.ps1" | sha256sum }}
+$ErrorActionPreference = 'Stop'
+$TaskName = 'streamdeck-heal'
+$ScriptPath = Join-Path $HOME '.local\bin\streamdeck-heal.ps1'
+$Action = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\conhost.exe" -Argument "--headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ScriptPath`""
+$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$Principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
+{{ end -}}

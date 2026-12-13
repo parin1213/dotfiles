@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { homedir, cpus, freemem, totalmem } from 'node:os';
 import { LaciaMotion, overlayLacia, PageLacia, overlayPageLacia, frameAt } from './lacia.js';
+import { writeDeviceHealth } from './device-health.js';
 import laciaFrames from './lacia-frames.json' with { type: 'json' };
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -496,6 +497,14 @@ setInterval(() => { timer.tick(); bar.refresh(); }, 1000);
 refreshLimits();
 
 await streamDeck.connect();
+if (win) {
+  const publishHealth = () => {
+    try { writeDeviceHealth(join(homedir(), '.local', 'state', 'streamdeck-device-health.json'), streamDeck.devices); }
+    catch (error) { log.error(`接続状態の保存に失敗: ${error.message}`); }
+  };
+  publishHealth();
+  setInterval(publishHealth, 10_000);
+}
 const stored = (await streamDeck.settings.getGlobalSettings()) || {};
 // 接続前に観測した分（初回は全部「今」になる）より、前回保存した時刻を優先する
 lastActive = { ...lastActive, ...(stored.lastActive || {}) };

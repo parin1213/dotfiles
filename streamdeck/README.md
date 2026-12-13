@@ -21,6 +21,18 @@ Stream Deck Neo のプロファイルとキー画像を生成する。プロフ�
 
 公式プラグインが要るキー（Codex 送信）は空けてある。
 
+## Windows の再接続不良からの自動復旧
+
+`streamdeck-heal` タスクが毎分、Windows の USB 接続状態と Desk プラグインが報告する Neo の接続台数を比較する。Windows には本体があるのにアプリが認識していない状態を60秒以上続けて観測したら、Stream Deck を自動再起動する。検出までの目安は1〜2分。再起動は5分に1回までとし、USB切替中・本体不在・アプリの手動終了・起動後60秒・45秒以上古いプラグイン情報では実行しない。
+
+監視は通常ユーザー権限でログオン中のみ動く。再起動中は全キーが一時的に使えなくなる。Desk プラグインが停止している場合と、アプリが接続済みと報告したまま通信が固まる場合は検出対象外。
+
+- 実装: `home/dot_local/bin/streamdeck-heal.ps1`。`chezmoi apply` が配置し、`run_onchange_after_streamdeck-heal.ps1.tmpl` がタスクを登録する。
+- 接続状態: `~/.local/state/streamdeck-device-health.json`。プラグインが10秒ごとに更新する。
+- 復旧記録: `~/.local/state/streamdeck-heal/recovery.log`。
+- 確認: `powershell.exe -NoProfile -File "$HOME/.local/bin/streamdeck-heal.ps1" -CheckOnly`。状態を表示し、再起動しない。
+- 検証: `powershell.exe -NoProfile -File streamdeck/test-heal.ps1` と、`streamdeck/plugin` で `node --test src/device-health.test.js`。
+
 Space キーに出る話題は `~/.local/bin/herdr-topic.mjs`（Claude Code の Stop hook）が会話から Haiku で作り直したもの。
 
 ## Mac のキー配置
