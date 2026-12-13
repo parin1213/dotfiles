@@ -109,6 +109,16 @@ class MenuTest(unittest.TestCase):
             self.assertEqual(mod.choose(Mock(side_effect=[key]), buttons), key)
         self.assertEqual(mod.choose(Mock(side_effect=["\033", ""]), buttons), "\033")
 
+    def test_small_window(self):
+        mod = menu_module("linux", "SurfaceGo3")
+        for width in (24, 30, 31, 39, 52):
+            with self.subTest(width=width), redirect_stdout(StringIO()) as out:
+                mod.draw({"1": row("local-pc")}, width, 10)
+                self.assertIn("Ctrl+B w", out.getvalue())
+                self.assertIn("90秒で切断", out.getvalue())
+                if width >= 31:
+                    self.assertIn("左の一覧をクリック", out.getvalue())
+
     def test_no_click_through(self):
         mod = menu_module()
         with redirect_stdout(StringIO()):
