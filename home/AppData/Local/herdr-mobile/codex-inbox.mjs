@@ -45,29 +45,61 @@ async function sync() {
   // Core の初回起動時に、元ペインの ID やプラグインのコンテキストを引き継がせない。
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('HERDR_')));
   const hc = async args => JSON.parse((await run(core, args, { env, windowsHide: true, maxBuffer: 8 << 20 })).stdout);
-  const live = async () => new Set((await hc(['ls', '--json', '--label', 'herdr-mobile=codex'])).terminals.map(t => t.name));
-  const existing = await live();
+  const live = async label => (await hc(['ls', '--json', '--label', label])).terminals;
+  const existing = new Set((await live('herdr-mobile=codex')).map(t => t.name));
   for (const agent of codex) {
     const key = createHash('sha256').update(JSON.stringify([socket, agent.terminal_id])).digest('hex').slice(0, 20);
-    const name = 'codex-' + key;
-    if (existing.has(name)) continue;
+    const { name: base } = inboxName(agent, session);
+    // 会話タイトルが後で変わっても同じペインを二重に登録しない。
+    const label = 'herdr-mobile-id=' + key;
+    if (existing.has('codex-' + key) || (await live(label)).length) continue;
+    const name = existing.has(base) ? base.slice(0, 25) + '-' + key.slice(0, 6) : base;
+    const cwd = /^[a-z]:[\\/]/i.test(agent.cwd) && existsSync(agent.cwd) ? agent.cwd : process.env.USERPROFILE;
     try {
-      await hc(['run', '--json', '--bg', '--rm', '--no-parent', '--name', name, '--label', 'herdr-mobile=codex',
-        '--cwd', process.env.USERPROFILE, '--', process.execPath, import.meta.filename,
+      await hc(['run', '--json', '--bg', '--rm', '--no-parent', '--name', name,
+        '--label', 'herdr-mobile=codex', '--label', label, '--cwd', cwd, '--', process.execPath, import.meta.filename,
         'view', herdr, session, socket, agent.pane_id, agent.terminal_id]);
+      existing.add(name);
     } catch (error) {
       // 別の起動・状態変更フックが同時に同じペインを登録した場合。
-      if (!(await live()).has(name)) throw error;
+      if (!(await live(label)).length) throw error;
     }
   }
 }
 
-function report(agent, session) {
-  const label = agent.name || agent.title || agent.terminal_title || path.basename(agent.cwd || '') || 'Codex';
-  const location = session === 'default' ? agent.pane_id : `${session}/${agent.pane_id}`;
-  const title = `Codex · ${label} [${location}]`;
+// 端末名は Core の制約内に収め、日本語の会話名は画面と状態通知の両方に載せる。
+function clean(value) {
+  return (value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function slug(value) {
+  return value.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+export function inboxName(agent, session = 'default') {
+  const folder = clean(path.win32.basename(agent.cwd || ''));
+  const location = clean(agent.pane_id);
+  const scope = session === 'default' ? '' : clean(session);
+  const raw = clean(agent.terminal_title_stripped || agent.terminal_title)
+    .replace(/^[\u2800-\u28ff]+\s*/, '')
+    .replace(/^(?:\[[ .!]*\]\s*)?Action Required\s*\|\s*/i, '');
+  const suffix = ' | ' + folder;
+  const chat = folder && raw.endsWith(suffix) ? raw.slice(0, -suffix.length) : raw;
+  const topic = [agent.name, agent.title, chat].map(clean).find(s => s && !/^codex(?: cli)?$/i.test(s));
+  const title = [[scope, location].filter(Boolean).join('/'), topic || folder || 'Codex',
+    topic && folder && topic !== folder ? folder : ''].filter(Boolean).join(' · ');
+  const id = slug(location.replaceAll(':', ''));
+  const hint = slug(topic || '') || slug(folder) || 'codex';
+  const name = [id, slug(scope), hint].filter(Boolean).join('-').slice(0, 32).replace(/-+$/, '');
+  return { name, title: Array.from(title).slice(0, 112).join('') };
+}
+
+export function report(agent, session) {
   if (!['working', 'blocked', 'idle', 'done'].includes(agent.agent_status)) return '\x1b]7501;state=clear\x07';
-  return `\x1b]7501;state=${agent.agent_status}:app=codex:title=${Buffer.from(title).toString('base64')}\x07`;
+  const { title } = inboxName(agent, session);
+  return `\x1b]2;${title}\x07` +
+    `\x1b]7501;state=${agent.agent_status}:app=codex:title=${Buffer.from(title).toString('base64')}\x07`;
 }
 
 // Android が全画面のスワイプを上下キーに変換せずホイールで送れるようにする。
