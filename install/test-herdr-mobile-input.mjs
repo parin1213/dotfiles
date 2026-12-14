@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mobileInput, inboxName, report } from '../home/AppData/Local/herdr-mobile/codex-inbox.mjs';
+import { existsSync } from 'node:fs';
+import { mobileInput, inboxName, report, withInboxFolder } from '../home/AppData/Local/herdr-mobile/codex-inbox.mjs';
 
 const up = '\x1b[<64;4;9M', down = '\x1b[<65;4;9M';
 
@@ -120,4 +121,31 @@ test('長いタイトルと制御文字を受け取っても端末の制御列�
   assert.doesNotMatch(title, /[\x00-\x1f\x7f-\x9f]/);
   assert.ok(Array.from(title).length <= 112);
   assert.equal(report(a).split('\x1b]').length, 3);
+});
+
+test('受信箱の先頭に番号と日本語の作業名を置き、同じ作業場所でも見分けられる', () => {
+  assert.equal(inboxName(sample).display, '26・Androidで表示を確認');
+  assert.equal(inboxName({ ...sample, pane_id: 'w1X:p2' }).display, '1X.2・Androidで表示を確認');
+  const label = inboxName({ ...sample, terminal_title_stripped: '予定: A/B ..\\確認?* | notes' }).display;
+  assert.doesNotMatch(label, /[<>:"/\\|?*]/);
+});
+
+test('登録時だけ短いフォルダを用意し、失敗した場合も空のフォルダを片付ける', async () => {
+  let used;
+  const { display } = inboxName(sample);
+  const result = await withInboxFolder(display, async folder => {
+    assert.ok(existsSync(folder));
+    assert.equal(folder.split('/').at(-1), display);
+    assert.ok(!folder.includes('\\'));
+    used = folder;
+    return 123;
+  });
+  assert.equal(result, 123);
+  assert.ok(!existsSync(used));
+  await assert.rejects(withInboxFolder(display, async folder => {
+    used = folder;
+    throw new Error('登録失敗');
+  }), /登録失敗/);
+  assert.ok(!existsSync(used));
+  await assert.rejects(withInboxFolder('../other', async () => assert.fail()), /パス/);
 });
