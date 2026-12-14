@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -49,20 +50,46 @@ async function sync() {
   const existing = new Set((await live('herdr-mobile=codex')).map(t => t.name));
   for (const agent of codex) {
     const key = createHash('sha256').update(JSON.stringify([socket, agent.terminal_id])).digest('hex').slice(0, 20);
-    const { name: base } = inboxName(agent, session);
+    const { name: base, display } = inboxName(agent, session);
     // 会話タイトルが後で変わっても同じペインを二重に登録しない。
     const label = 'herdr-mobile-id=' + key;
     if (existing.has('codex-' + key) || (await live(label)).length) continue;
     const name = existing.has(base) ? base.slice(0, 25) + '-' + key.slice(0, 6) : base;
-    const cwd = /^[a-z]:[\\/]/i.test(agent.cwd) && existsSync(agent.cwd) ? agent.cwd : process.env.USERPROFILE;
     try {
-      await hc(['run', '--json', '--bg', '--rm', '--no-parent', '--name', name,
+      await withInboxFolder(display, cwd => hc(['run', '--json', '--bg', '--rm', '--no-parent', '--name', name,
         '--label', 'herdr-mobile=codex', '--label', label, '--cwd', cwd, '--', process.execPath, import.meta.filename,
-        'view', herdr, session, socket, agent.pane_id, agent.terminal_id]);
+        'view', herdr, session, socket, agent.pane_id, agent.terminal_id]));
       existing.add(name);
     } catch (error) {
       // 別の起動・状態変更フックが同時に同じペインを登録した場合。
       if (!(await live(label)).length) throw error;
+    }
+  }
+}
+
+// Android は起動フォルダの末尾を太字で表示し、区切りは / だけを認識する。
+// Core に登録する間だけ空のフォルダを用意する。元のペインの作業場所は変えない。
+export async function withInboxFolder(display, start) {
+  const base = mkdtempSync(path.join(tmpdir(), 'herdr-inbox-'));
+  const folder = path.join(base, display);
+  if (path.dirname(folder) !== base || path.basename(folder) !== display) {
+    rmdirSync(base);
+    throw new Error('受信箱の表示名にパスを使えません。');
+  }
+  try {
+    mkdirSync(folder);
+    return await start(folder.replaceAll('\\', '/'));
+  } finally {
+    // Windows では表示プロセスが起動フォルダを離れるまで少し待つ。空の場合だけ片付ける。
+    for (let i = 0; i < 20; i++) {
+      try {
+        if (existsSync(folder)) rmdirSync(folder);
+        rmdirSync(base);
+        break;
+      } catch (err) {
+        if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) break;
+        await delay(60);
+      }
     }
   }
 }
@@ -92,7 +119,12 @@ export function inboxName(agent, session = 'default') {
   const id = slug(location.replaceAll(':', ''));
   const hint = slug(topic || '') || slug(folder) || 'codex';
   const name = [id, slug(scope), hint].filter(Boolean).join('-').slice(0, 32).replace(/-+$/, '');
-  return { name, title: Array.from(title).slice(0, 112).join('') };
+  const number = location.replace(/^w([a-z0-9]+):p(\d+)$/i, (_, workspace, pane) =>
+    pane === '1' ? workspace : workspace + '.' + pane);
+  const caption = [number, scope, topic || folder || 'Codex'].filter(Boolean).join('・');
+  const display = Array.from(caption.replace(/[<>:"/\\|?*]/g, ' ').replace(/\s+/g, ' '))
+    .slice(0, 40).join('').replace(/[. ]+$/, '');
+  return { name, display, title: Array.from(title).slice(0, 112).join('') };
 }
 
 export function report(agent, session) {
@@ -293,6 +325,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
 }
 
 async function view(herdr, session, socket, pane, terminal) {
+  process.chdir(process.env.USERPROFILE);
   const idleSize = process.stdout.getWindowSize();
   let disconnect;
   let lastReport;
