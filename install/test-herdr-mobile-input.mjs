@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mobileInput } from '../home/AppData/Local/herdr-mobile/codex-inbox.mjs';
+import { mobileInput, inboxName, report } from '../home/AppData/Local/herdr-mobile/codex-inbox.mjs';
 
 const up = '\x1b[<64;4;9M', down = '\x1b[<65;4;9M';
 
@@ -81,4 +81,43 @@ test('Esc単独は届く。切断後に未完の入力を次の接続へ送ら�
   await delay(100);
   assert.deepEqual(p.input(), Buffer.from('\x1b'));
   assert.deepEqual(closed.events, []);
+});
+
+const sample = {
+  pane_id: 'w26:p1', cwd: 'C:\\work\\notes', agent_status: 'working',
+  terminal_title_stripped: 'Androidで表示を確認 | notes',
+};
+
+test('受信箱の端末名、端末タイトル、状態通知に同じ作業を表示する', () => {
+  const { name, title } = inboxName(sample);
+  assert.equal(name, 'w26p1-android');
+  assert.equal(title, 'w26:p1 · Androidで表示を確認 · notes');
+  const wire = report(sample, 'default');
+  assert.ok(wire.startsWith('\x1b]2;' + title + '\x07'));
+  assert.ok(wire.endsWith('state=working:app=codex:title=' + Buffer.from(title).toString('base64') + '\x07'));
+});
+
+test('作業中と承認待ちで名前は変わらず、状態だけが変わる', () => {
+  const blocked = { ...sample, agent_status: 'blocked',
+    terminal_title_stripped: '[ . ] Action Required | ' + sample.terminal_title_stripped };
+  assert.deepEqual(inboxName(blocked), inboxName(sample));
+  assert.match(report(blocked), /state=blocked/);
+  assert.equal(report({ ...sample, agent_status: 'unknown' }), '\x1b]7501;state=clear\x07');
+});
+
+test('同じフォルダ・同じ会話名もペインで区別し、英数字がないときはフォルダ名を使う', () => {
+  const a = { ...sample, terminal_title_stripped: '動作確認 | notes' };
+  assert.equal(inboxName(a).name, 'w26p1-notes');
+  assert.equal(inboxName({ ...a, pane_id: 'w26:p2' }).name, 'w26p2-notes');
+  assert.equal(inboxName(a, 'side').name, 'w26p1-side-notes');
+  assert.equal(inboxName({ ...sample, name: 'manual' }).name, 'w26p1-manual');
+});
+
+test('長いタイトルと制御文字を受け取っても端末の制御列を追加しない', () => {
+  const a = { ...sample, terminal_title_stripped: '行\n末\x1b]2;test\x07\u009c' + 'a'.repeat(150) };
+  const { name, title } = inboxName(a);
+  assert.match(name, /^[a-z0-9-]{1,32}$/);
+  assert.doesNotMatch(title, /[\x00-\x1f\x7f-\x9f]/);
+  assert.ok(Array.from(title).length <= 112);
+  assert.equal(report(a).split('\x1b]').length, 3);
 });
