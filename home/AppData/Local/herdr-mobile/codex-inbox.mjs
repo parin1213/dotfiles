@@ -72,7 +72,7 @@ function report(agent, session) {
 
 // Android が全画面のスワイプを上下キーに変換せずホイールで送れるようにする。
 // latin1 で入力を扱い、途中で分割された UTF-8 も同じバイト列で転送する。
-export function mobileInput(send, height) {
+export function mobileInput(send, viewport) {
   let pending = '', timeout, pasting = false;
   function read(bytes, flush = false) {
     clearTimeout(timeout);
@@ -106,10 +106,15 @@ export function mobileInput(send, height) {
       start = i + match[0].length;
       const [, button, action, page] = match;
       if (page) {
-        const lines = Math.max(1, height() - 1);
+        const lines = Math.max(1, viewport().rows - 1);
         send({ type: 'terminal.scroll', direction: page === '5' ? 'up' : 'down', lines, source: 'page_key' });
       } else if (action === 'M' && (button === '64' || button === '65')) {
-        send({ type: 'terminal.scroll', direction: button === '64' ? 'up' : 'down', lines: 3, source: 'wheel' });
+        // 座標を省くと Herdr は左上に送る。Codex の固定見出しと下の入力欄を避けて本文に送る。
+        const { cols, rows } = viewport();
+        send({
+          type: 'terminal.scroll', direction: button === '64' ? 'up' : 'down', lines: 3, source: 'wheel',
+          column: Math.floor(cols / 2), row: Math.floor(rows / 3),
+        });
       }
     }
     forward(data.length - pending.length);
@@ -220,7 +225,7 @@ function connectMobile(herdr, session, socket, pane, terminal, idleSize) {
         child.stdin.write(JSON.stringify(command) + '\n', error => error ? reject(error) : resolve());
       });
     }).catch(() => { if (child === controller) release(); });
-  }, () => rows);
+  }, () => ({ cols, rows }));
 
   function watchSize() {
     watcher = spawn(core, ['events', '--terminal', process.env.HC_TERMINAL_ID, '--json'],

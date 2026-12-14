@@ -5,9 +5,9 @@ import { mobileInput } from '../home/AppData/Local/herdr-mobile/codex-inbox.mjs'
 
 const up = '\x1b[<64;4;9M', down = '\x1b[<65;4;9M';
 
-function phone(height = () => 20) {
+function phone(viewport = () => ({ cols: 40, rows: 20 })) {
   const events = [];
-  const { read, reset } = mobileInput(event => events.push(event), height);
+  const { read, reset } = mobileInput(event => events.push(event), viewport);
   const write = data => read(Buffer.from(data));
   const input = () => Buffer.concat(events.map(event => {
     assert.equal(event.type, 'terminal.input');
@@ -22,10 +22,19 @@ test('スワイプは入力履歴を動かさず出力を上下にスクロー�
     p.write(up.slice(0, i));
     p.write(up.slice(i) + down);
     assert.deepEqual(p.events, [
-      { type: 'terminal.scroll', direction: 'up', lines: 3, source: 'wheel' },
-      { type: 'terminal.scroll', direction: 'down', lines: 3, source: 'wheel' },
+      { type: 'terminal.scroll', direction: 'up', lines: 3, source: 'wheel', column: 20, row: 6 },
+      { type: 'terminal.scroll', direction: 'down', lines: 3, source: 'wheel', column: 20, row: 6 },
     ]);
   }
+});
+
+test('実機の縦画面とリサイズ後の横画面でホイールを本文に送る', () => {
+  let view = { cols: 45, rows: 36 };
+  const p = phone(() => view);
+  p.write('\x1b[<64;1;1M');
+  view = { cols: 99, rows: 16 };
+  p.write('\x1b[<65;99;16M');
+  assert.deepEqual(p.events.map(({ column, row }) => [column, row]), [[22, 12], [49, 5]]);
 });
 
 test('本物の上下キー、改行、日本語は分割されても元のまま届く', () => {
@@ -53,7 +62,7 @@ test('貼り付け中のエスケープシーケンスを操作として解釈�
 
 test('PageUpとPageDownは画面の高さに合わせて1行残して進む', () => {
   let rows = 20;
-  const p = phone(() => rows);
+  const p = phone(() => ({ cols: 40, rows }));
   p.write('\x1b[5');
   p.write('~');
   rows = 12;
