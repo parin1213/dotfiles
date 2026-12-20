@@ -35,6 +35,58 @@ Stream Deck Neo のプロファイルとキー画像を生成する。プロフ�
 
 Space キーに出る話題は `~/.local/bin/herdr-topic.mjs`（Claude Code の Stop hook）が会話から Haiku で作り直したもの。
 
+### Windows で「Stream Deck Neo 2」が表示されたとき
+
+| 観察した状態 | 確認と対処 |
+|---|---|
+| デバイス一覧に実機だけがあり、実機のキーが使える。Desk の接続報告には未接続の Neo もある | 対応は完了。SDK 3.0.1 はプラグインの起動時に知らされた機器と、その後に認識した機器を保持する。切断時は接続フラグがオフになる。Desk はこの一覧を10秒ごとに記録するため、未接続の件数だけを見て登録を解除したりアプリを再起動したりしない。 |
+| GUI に Neo が2件あり、片方は「デバイスが見つかりません」と表示される | 下の手順で、両方の登録とプロファイルを照合する。表示名の末尾の数字だけでは対象を選ばない。 |
+| Windows に実機があり、アプリでは接続台数が不足している | 上の `-CheckOnly` で確認する。既存の `streamdeck-heal` が扱う症状。アプリの自動再起動中は実機の全キーが一時使えなくなる。 |
+
+1. 環境設定のデバイス一覧で、ファームウェアと実機のシリアルが表示される登録を確認する。プロファイル一覧で、それぞれの登録に属する名前と数を控える。このPCの実機側の構成は「通常」「エンジニアリング（ターミナル）」「エンジニアリング（VS Code）」「Default Profile」の4件。未接続側にも同名の Default Profile があり得る。
+2. GUI の「すべてをバックアップ」で現在の全件を保存する。未接続側の手編集したプロファイルは個別にもエクスポートする。全体バックアップが開け、両側のプロファイルを収録しているか確認する。現在の内容まで確かめるには、バックアップの `Profiles/` と `%APPDATA%\Elgato\StreamDeck\ProfilesV3` の相対パス・ファイルのハッシュを照合する。個別インポートは対象のプロファイルを追加する。全体復元は既存プロファイルを上書きし、プラグインは別に管理される。[Elgato のバックアップ・復元手順](https://help.elgato.com/hc/en-us/articles/360048424432-Elgato-Stream-Deck-How-to-Back-Up-and-Restore-Profiles)
+3. 機器の対応と保全範囲が確かで、未接続側の登録と付属プロファイルを取り除く場合だけ、GUI でその機器の登録解除を選び、確認画面の対象を照合する。登録そのものを元に戻せるかはプロファイルの復元では検証できない。対象に迷う場合、または登録まで元に戻す必要がある場合は、確認画面で中止する。
+4. GUI に実機が1台、実機用の全プロファイルが残り、Desk の接続済み Neo が1台であることを確認する。実機のシリアル、機器識別子、ボタンに割り当てたコマンドは共有資料から省く。
+
+GUI で再び2台になったら、気づいた時刻と直前の USB 切替・スリープ復帰の有無を記録する。アプリを再起動する前に `%APPDATA%\Elgato\StreamDeck\logs\StreamDeck*.log` の当該時刻で、接続時の `serial number` が実機の値か機種名か、続いて標準プロファイルが追加されたかを確認する。過去の全体バックアップに同じプロファイルIDがあれば、その時点ですでに存在したと分かる。USB の接続経路を切り分ける場合は、作業の区切りに PC 直結で同じ復帰条件を比較する。配線を切り替えている間はキーが使えない。[SDK 3.0.1 の接続状態](https://github.com/elgatosf/streamdeck/blob/%40elgato%2Fstreamdeck%403.0.1/packages/plugin/src/plugin/devices/device.ts)・[機器一覧の実装](https://github.com/elgatosf/streamdeck/blob/%40elgato%2Fstreamdeck%403.0.1/packages/plugin/src/plugin/devices/store.ts)・[Elgato の USB 接続の切り分け](https://help.elgato.com/hc/en-us/articles/14006356917773-Elgato-Stream-Deck-Keys-show-Elgato-logo-or-appear-blank)
+
+### Windows で Neo の誤登録を追跡する
+
+`streamdeck-observe` はログオン中に毎分1回、通常権限の Windows PowerShell を非表示で起動する。バッテリーでも動作し、1回50秒で打ち切る。同時起動は1つ。観測対象は読み取り専用で、出力先はローカルの `~/.local/state/streamdeck-observe/`。アプリの再起動を行う既存の `streamdeck-heal` は別タスク。記録器を止めても復旧処理は動く。
+
+- `neo.jsonl` は現行、`neo.previous.jsonl` は直前の世代。各4 MiB、合計8 MiB。上限に達すると古い世代を上書きする。保持日数は発生量によって変わる。
+- Stream Deck のログは調査時点で現行を含む11本。Desk の接続報告は10秒ごとに上書きされる。Windows の System も循環式。異常に気づいたら、まず前後の記録をローカルで確認する。
+- シリアル、親ハブのインスタンスIDは大文字にそろえた SHA-256 の先頭12桁を照合に使う。機種名そのものは「機種名」と表示する。照合値も同一機器の追跡ができるので、外部に貼るときは伏せる。
+
+#### 再発時に見る順番
+
+1. GUI の状態を確認して、気づいた時刻と、実際にスイッチを押した時刻を控える。次のコマンドで記録を時刻順に読む。時刻はオフセット付き。前回の10秒前から重ねて取得するため、同じ時刻・種類・識別子のイベントは1回として扱う。
+2. `events` の「検出」「接続」の `key`（アプリの識別子）と `serial`（アプリが報告したシリアル）、`usb.key`（Windows の USB インスタンス末尾）、`profiles.Name`（Neo の親設定の識別子）を比較する。普段は同じ値で、実機側の `Count` は4。「機種名」が接続ログに現れ、その後プロファイルにも増えれば、機種名による別登録を疑う。起動時から存在する登録は過去のバックアップとも比較する。
+3. 直前の「切断」、`usb.arrival`（最終接続）、`path`（ポート経路）、`hub` と `hubModel`（直上の親）、電源42・107・1（スリープ・復帰関連）、506・507（モダンスタンバイ関連）、`appStart`、自動復旧開始・再接続確認を照合する。アプリ開始時刻と復旧記録が重なれば自動復旧による再起動が候補。アプリの画像・色書き込み失敗数 `writeErrors` は同じ時間帯の参考値で、別機器も含み得る。
+4. `desk.current` が真で `ageSec` が0〜45秒なら接続台数を参照する。`offline` だけが残った場合は上の表を使う。欠測の `gaps`、観測間隔、ログの世代も確認する。
+
+```powershell
+$dir = "$HOME\.local\state\streamdeck-observe"
+$rows = Get-Content -LiteralPath "$dir\neo.previous.jsonl","$dir\neo.jsonl" -Encoding UTF8 -ErrorAction SilentlyContinue | ConvertFrom-Json
+$rows | Select-Object -Last 10 | ConvertTo-Json -Depth 7
+$rows.events | Sort-Object at | Select-Object -Last 30 | Format-Table at,event,key,serial
+$rows | Where-Object { $_.profiles.Name -contains '機種名' -or $_.events.key -contains '機種名' -or $_.events.serial -contains '機種名' } | Select-Object -First 1 | ConvertTo-Json -Depth 7
+```
+
+初回は5分、以後は最大1時間遡る。各ログの末尾2 MiB、1回の最新150イベントまで。停止中・書き込み遅延・ログの更新や消失・短い抜き差しで見落とすことがある。USB 切替器の物理操作、電源品質、機器内部の応答は直接取得できない。同じ経路でハブが復帰した場合もある。SDK の機器一覧とアプリの保存済み登録件数は別々に確認する。
+
+#### 記録の開始・停止と元に戻す方法
+
+Windows PowerShell で実行する。新規導入時だけ dotfiles のルートで `chezmoi apply --exclude=scripts "$HOME\.local\bin\streamdeck-observe.ps1"` の後に `powershell.exe -NoProfile -File .\streamdeck\register-observe.ps1` を実行する。登録は手動で、既存タスクを上書きしない。
+
+| 操作 | コマンド |
+|---|---|
+| 状態と前回結果（0で正常終了） | `Get-ScheduledTaskInfo -TaskName streamdeck-observe` |
+| 保存せず1回確認 | `powershell.exe -NoProfile -File "$HOME\.local\bin\streamdeck-observe.ps1" -CheckOnly` |
+| 次回から停止（実行分は完了まで待つ） | `Disable-ScheduledTask -TaskName streamdeck-observe` |
+| 再開 | `Enable-ScheduledTask -TaskName streamdeck-observe` |
+| 観測開始前の動作に戻す | 停止後、`Unregister-ScheduledTask -TaskName streamdeck-observe` でこのタスクだけを解除する。記録とスクリプトは残り、再登録できる。 |
+
 ## Mac のキー配置
 
 Mac は仕事で使うので、普段使いのページには使っている時間の長いアプリを置く。ゲームは置かない。
