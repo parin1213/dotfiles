@@ -15,7 +15,11 @@ from mcp.client.streamable_http import streamablehttp_client
 
 
 SERVER = Path(__file__).with_name("server.py")
-TOOL_NAMES = {"search", "fetch", "create_note", "health_status", "health_day", "health_record"}
+TOOL_NAMES = {
+    "files", "folders", "search", "search_context", "read", "outline", "links", "backlinks",
+    "properties", "tags", "create", "append", "prepend", "replace",
+    "fetch", "create_note", "health_status", "health_day", "health_record",
+}
 MAX_BYTES = 256 * 1024
 
 
@@ -112,6 +116,18 @@ async def verify() -> None:
                     assert duplicate.isError
                     assert real_file.read_text(encoding="utf-8") == content
 
+                    read = await session.call_tool("read", {"path": real_file.name, "heading": "検証"})
+                    assert not read.isError and tool_payload(read)["text"] == content
+                    assert by_name["replace"].annotations.destructiveHint
+                    change = {"path": real_file.name, "version": tool_payload(read)["version"],
+                              "changes": [{"old": "MCPからの保存", "new": "部分更新"}]}
+                    saved = await session.call_tool("replace", change)
+                    assert not saved.isError, saved
+                    assert real_file.read_text(encoding="utf-8") == "# 検証\n部分更新を確認。\n"
+                    assert (await session.call_tool("replace", change)).isError
+                    matches = await session.call_tool("search_context", {"path": real_file.name, "query": "部分更新"})
+                    assert not matches.isError and tool_payload(matches)["results"][0]["line"] == 2
+
                     oversized = await session.call_tool(
                         "create_note",
                         {"path": "オーバーノート.md", "content": "# オーバー\n" + "a" * (MAX_BYTES + 1)},
@@ -134,6 +150,10 @@ async def verify() -> None:
                         rejected_write = await session.call_tool("create_note", {"path": "external/new.md", "content": "外部"})
                         assert rejected_write.isError
                         assert not (outside_dir / "new.md").exists()
+                        assert (await session.call_tool("files", {"folder": "external"})).isError
+                        assert (await session.call_tool("append", {"path": "external/outside.md",
+                            "version": tool_payload(read)["version"], "content": "外部"})).isError
+                        assert (outside_dir / "outside.md").read_text(encoding="utf-8") == "外部ノート"
                     finally:
                         if linked is not None and (linked.is_symlink() or linked.exists()):
                             linked.unlink()

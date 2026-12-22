@@ -8,6 +8,7 @@ import tempfile
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from verify_http import TOOL_NAMES
 
 
 async def verify():
@@ -22,7 +23,7 @@ async def verify():
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
-                assert {tool.name for tool in tools} == {"search", "fetch", "create_note", "health_status", "health_day", "health_record"}
+                assert {tool.name for tool in tools} == TOOL_NAMES
                 assert next(t for t in tools if t.name == "search").annotations.readOnlyHint
                 assert not next(t for t in tools if t.name == "create_note").annotations.readOnlyHint
                 result = await session.call_tool("search", {"query": "39GB"})

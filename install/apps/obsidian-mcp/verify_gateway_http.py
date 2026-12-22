@@ -72,7 +72,8 @@ def main(protocol_version=None):
                 owner = request("dummy-owner", "tools/list")
                 assert owner.status_code == 200, owner.text
                 names = {tool["name"] for tool in owner.json()["result"]["tools"]}
-                assert {"search", "fetch", "create_note", "health_status", "health_day", "health_record"} <= names, names
+                assert {"search", "fetch", "create_note", "health_status", "health_day", "health_record",
+                        "read", "search_context", "replace", "links", "backlinks", "properties"} <= names, names
                 other = request("dummy-other", "tools/list")
                 assert other.json()["result"]["tools"] == [], other.text
                 denied = request("dummy-other", "tools/call", {
