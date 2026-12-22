@@ -1,16 +1,19 @@
-"""Obsidianのノートを相対パスで検索・参照・編集する。"""
+"""Obsidianのノートを検索・編集し、画像を保存・取得する。"""
 
 import argparse
+import asyncio
 from hashlib import sha256
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import ImageContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict
+from pydantic.json_schema import SkipJsonSchema
 
+import attachments
 import health
 import notes
-from vault import Vault, decode, page
+from vault import MARKDOWN, Vault, decode, page
 
 
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -30,9 +33,33 @@ def build_server(root: Path, port: int = 8765) -> FastMCP:
                   stateless_http=True, json_response=True)
 
     @mcp.tool(annotations=READ)
-    def files(folder: str = "", limit: int = 50, offset: int = 0) -> dict:
-        """フォルダ以下のMarkdownの相対パスを列挙。続きはnext_offsetをoffsetに指定。"""
-        return page(vault.paths(folder), limit, offset)
+    def files(folder: str = "", limit: int = 50, offset: int = 0, ext: str = "md") -> dict:
+        """フォルダ内を再帰的に列挙。既定はMarkdown。画像全体はext=image、個別はpng、jpg、webp等。続きはnext_offset。"""
+        suffix = "." + ext.lower().removeprefix(".")
+        if suffix == ".image":
+            extensions = attachments.EXTENSIONS
+        elif suffix in MARKDOWN | attachments.EXTENSIONS:
+            extensions = {suffix}
+        else:
+            raise ValueError("extにはmd、image、または対応する画像の拡張子を指定してください")
+        return page(vault.paths(folder, extensions=extensions), limit, offset)
+
+    image_slots = asyncio.Semaphore(2)
+
+    @mcp.tool(annotations=READ, structured_output=False)
+    async def read_attachment(path: str) -> ImageContent:
+        """Vault相対パスのPNG・JPEG・WebP・GIF・静的SVGを画像として取得。files(ext=image)かlinksでパスを探す。"""
+        async with image_slots:
+            return await asyncio.to_thread(attachments.read, vault, path)
+
+    @mcp.tool(meta={"openai/fileParams": ["file"]},
+              annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                          idempotentHint=False, openWorldHint=True))
+    async def create_attachment(path: str, file: attachments.Upload | SkipJsonSchema[None] = None,
+                                data_base64: str = "") -> dict:
+        """チャット添付のfileまたは画像のdata_base64をAttachments/内の既存フォルダに新規保存。PNG・JPEG・WebP・GIFは8MiB、静的SVGは512KiBまで。上書き不可。ノートに貼るembedを返す。"""
+        async with image_slots:
+            return await asyncio.to_thread(attachments.create, vault, path, file, data_base64)
 
     @mcp.tool(annotations=READ)
     def folders(folder: str = "", limit: int = 50, offset: int = 0) -> dict:

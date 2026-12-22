@@ -1,5 +1,7 @@
 """HTTP経由の本人制限を確認する。GitHub APIだけを公開プロフィールのfixtureに置き換える。"""
 
+import argparse
+import base64
 import os
 from pathlib import Path
 import sys
@@ -15,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent / "gateway"))
 from gateway.gateway import build_gateway
 
 
-def main(protocol_version=None):
+def main(protocol_version=None, image=None):
     # GitHub公式API users/parin1213 と users/octocat の公開値を2026-10-31に確認。
     profiles = {
         "dummy-owner": {"id": 1243997, "login": "parin1213"},
@@ -73,13 +75,31 @@ def main(protocol_version=None):
                 assert owner.status_code == 200, owner.text
                 names = {tool["name"] for tool in owner.json()["result"]["tools"]}
                 assert {"search", "fetch", "create_note", "health_status", "health_day", "health_record",
-                        "read", "search_context", "replace", "links", "backlinks", "properties"} <= names, names
+                        "read", "search_context", "replace", "links", "backlinks", "properties",
+                        "read_attachment", "create_attachment"} <= names, names
+                upload = next(t for t in owner.json()["result"]["tools"] if t["name"] == "create_attachment")
+                assert upload["_meta"]["openai/fileParams"] == ["file"]
+                assert not upload["annotations"]["readOnlyHint"]
+                if image:
+                    result = request("dummy-owner", "tools/call", {
+                        "name": "read_attachment", "arguments": {"path": image},
+                    }).json()["result"]
+                    assert not result.get("isError")
+                    block = result["content"][0]
+                    assert block["type"] == "image" and block["mimeType"].startswith("image/")
+                    data = base64.b64decode(block["data"], validate=True)
+                    assert data
+                    print("認証入口で画像取得を確認", block["mimeType"], len(data), "バイト")
                 other = request("dummy-other", "tools/list")
                 assert other.json()["result"]["tools"] == [], other.text
                 denied = request("dummy-other", "tools/call", {
                     "name": "search", "arguments": {"query": "gateway-verification-no-match-20261031"},
                 }).json()
                 assert "error" in denied or denied.get("result", {}).get("isError"), denied
+                denied_image = request("dummy-other", "tools/call", {
+                    "name": "read_attachment", "arguments": {"path": "Attachments/確認.png"},
+                }).json()
+                assert "error" in denied_image or denied_image.get("result", {}).get("isError")
                 allowed = request("dummy-owner", "tools/call", {
                     "name": "search", "arguments": {"query": "gateway-verification-no-match-20261031"},
                 }).json()
@@ -96,5 +116,8 @@ def main(protocol_version=None):
 
 
 if __name__ == "__main__":
-    main()
-    main("2026-07-28")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--image", help="読み取りを検証するVault内の画像パス")
+    args = parser.parse_args()
+    main(image=args.image)
+    main("2026-07-28", image=args.image)

@@ -168,7 +168,8 @@ def tags(text, props):
 class Links:
     """同名の候補が複数あるときに、別のノートへのリンクを推測しない。"""
 
-    def __init__(self, paths):
+    def __init__(self, paths, attachments=()):
+        self.attachments = attachments
         self.paths = set(paths)
         self.by_name = defaultdict(list)
         for path in paths:
@@ -177,7 +178,7 @@ class Links:
     def resolve(self, source, target, wiki):
         if not target:
             return source
-        if not target.lower().endswith(".md"):
+        if not target.lower().endswith(".md") and PurePosixPath(target).suffix.lower() not in self.attachments:
             target += ".md"
         local = posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
         exact = target.lstrip("/")

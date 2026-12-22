@@ -1,6 +1,7 @@
 """実際のMCPクライアント（streamable HTTP）から検索・保存・取得と入力制限を検証する。"""
 
 import asyncio
+import base64
 import json
 import shutil
 import socket
@@ -16,6 +17,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 SERVER = Path(__file__).with_name("server.py")
 TOOL_NAMES = {
+    "create_attachment", "read_attachment",
     "files", "folders", "search", "search_context", "read", "outline", "links", "backlinks",
     "properties", "tags", "create", "append", "prepend", "replace",
     "fetch", "create_note", "health_status", "health_day", "health_record",
@@ -61,6 +63,7 @@ async def verify() -> None:
             "# ラズパイ実測メモ\nARM64 Linux。空きディスク39GB。\n",
             encoding="utf-8",
         )
+        (root / "Attachments").mkdir()
         (root / ".obsidian").mkdir()
         (root / ".obsidian" / "非公開設定.md").write_text("設定は検索対象外", encoding="utf-8")
 
@@ -85,6 +88,28 @@ async def verify() -> None:
                     by_name = {tool.name: tool for tool in tools}
                     assert by_name["search"].annotations.readOnlyHint
                     assert not by_name["create_note"].annotations.readOnlyHint
+
+                    upload = by_name["create_attachment"]
+                    assert not upload.annotations.readOnlyHint and not upload.annotations.destructiveHint
+                    assert upload.meta["openai/fileParams"] == ["file"]
+                    schema = upload.inputSchema
+                    ref = schema["properties"]["file"]["$ref"].split("/")[-1]
+                    file_schema = schema["$defs"][ref]
+                    assert set(file_schema["required"]) == {"file_id", "download_url"}
+                    assert set(file_schema["properties"]) == {"file_id", "download_url", "file_name", "mime_type"}
+                    assert by_name["read_attachment"].annotations.readOnlyHint
+                    path = "Attachments/画像.png"
+                    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    args = {"path": path, "data_base64": png}
+                    saved = await session.call_tool("create_attachment", args)
+                    assert not saved.isError and tool_payload(saved)["embed"] == f"![[{path}]]"
+                    assert (root / path).read_bytes() == base64.b64decode(png)
+                    assert (await session.call_tool("create_attachment", args)).isError
+                    received = await session.call_tool("read_attachment", {"path": path})
+                    assert not received.isError and len(received.content) == 1
+                    block = received.content[0]
+                    assert block.type == "image" and block.mimeType == "image/png" and block.data == png
+                    assert (await session.call_tool("fetch", {"id": path})).isError
 
                     search = await session.call_tool("search", {"query": "39GB"})
                     assert not search.isError
@@ -150,6 +175,11 @@ async def verify() -> None:
                         rejected_write = await session.call_tool("create_note", {"path": "external/new.md", "content": "外部"})
                         assert rejected_write.isError
                         assert not (outside_dir / "new.md").exists()
+                        (root / "Attachments/link").symlink_to(outside_dir, target_is_directory=True)
+                        (outside_dir / "real.png").write_bytes(base64.b64decode(png))
+                        assert (await session.call_tool("read_attachment", {"path": "Attachments/link/real.png"})).isError
+                        assert (await session.call_tool("create_attachment", args | {"path": "Attachments/link/new.png"})).isError
+                        assert not (outside_dir / "new.png").exists()
                         assert (await session.call_tool("files", {"folder": "external"})).isError
                         assert (await session.call_tool("append", {"path": "external/outside.md",
                             "version": tool_payload(read)["version"], "content": "外部"})).isError
@@ -172,7 +202,7 @@ async def verify() -> None:
                         assert rejected.isError, f"{label}: {rejected!r}"
                     hidden = await session.call_tool("search", {"query": "設定は検索対象外"})
                     assert not hidden.isError and tool_payload(hidden)["results"] == []
-                    print(json.dumps({"HTTP初期化": "成功", "検索": "成功", "新規保存と実ファイル": "成功",
+                    print(json.dumps({"HTTP初期化": "成功", "画像保存と取得": "一致", "検索": "成功", "新規保存と実ファイル": "成功",
                         "取得": "成功", "上書きとサイズ制限": "成功", "隠しパスと外部リンク拒否": "成功"}, ensure_ascii=False))
         finally:
             proc.terminate()
