@@ -56,6 +56,22 @@ ChatGPT の [ファイル入力](https://developers.openai.com/plugins/reference
 ファイル削除・移動、任意コマンド実行、プラグイン操作は公開しません。
 従来の `fetch(id)` は全文取得、`create_note(path, content)` は新規作成として引き続き使えます。
 
+## MCPから保存した内容の同期
+
+ラズパイの `~/obsidian-vault` では、ノートや画像の保存、`health_record` の新規記録に成功するとGit同期を予約します。
+最後の保存から30秒後、または最初の保存から3分後の早い方で同期を開始します。
+例えば12時00分00秒に画像、12時00分15秒にノートを保存したら、12時00分45秒にまとめてコミットし、PullしてからPushします。
+読み取り、失敗した保存、同じ健康記録の再送では期限を延ばしません。
+
+すぐに反映したい場合は、引数なしの `sync` を呼びます。定期同期と同様にVault全体が対象です。
+戻り値の `commits_pushed` は送信したコミット数です。`up_to_date` は送信する変更がなかったことを示します。
+同期中に別の同期や保存を要求すると、処理中との応答を返します。保存済みのデータは再送せず、必要なら `sync` だけを再実行します。
+
+予約時刻は `.git/obsidian-mcp-sync.pending` に保持し、MCPの再起動時に復元します。
+定期同期は予約期限の前ならその回を見送り、期限後の未処理分や通信失敗時の未送信コミットを回収します。
+通信やロック待ちの時間は別途かかります。同期結果は `~/.local/state/obsidian-vault-sync.log` で確認できます。
+別のパスのVaultにはこの予約を設定せず、`sync` でも本番Vaultを操作しません。
+
 ## 健康記録をMCPから使う
 
 **食事と体重はそれぞれ `ログ/食事ログ.md` と `ログ/体重記録.md` を使います。**
@@ -136,7 +152,7 @@ GitHub OAuth AppのClient IDとClient SecretはラズパイがGitHubと接続す
 
 1. 各チャットで「ノートを『Obsidian』で検索して」と依頼する → 個人vaultの検索結果が返る。
 2. 「Notes/チャット接続確認-YYYY-MM-DD.md に、この接続確認の要点を新規保存して」と依頼する → 作成した相対パスが返る。同名があれば別名にする。
-3. ラズパイとObsidian端末の定期同期後、Obsidianで保存先を開く → 会話で保存した内容が表示される。ラズパイ側は5分間隔で、端末側の同期待ち時間も加わる。
+3. ラズパイの自動同期または `sync` 完了後、Obsidian端末でも同期して保存先を開き、会話で保存した内容を確認します。
 
 検索や保存が失敗した場合は、どのチャットのどの操作で止まったかと、画面のエラー文で切り分けます。
 
@@ -150,7 +166,8 @@ cd ~/src/dotfiles/install/apps/obsidian-mcp
 
 検証は一時ディレクトリへラズパイの実測を記したノートを作り、終了時に破棄します。
 実vaultのノートは使いません。
-同じPython環境の `python -m unittest test_attachments test_notes test_health_status` で見出し、リンク、タグ、台帳の優先表示、編集中の競合、保存失敗時の復旧を検証します。
+同じPython環境の `python -m unittest test_vault_sync test_attachments test_notes test_health_status` で見出し、リンク、タグ、台帳の優先表示、編集中の競合、保存失敗時の復旧、同期予約を検証します。
+Linuxでは `python verify_sync.py` で一時VaultとローカルのGitリモートを使い、実際の30秒待機、再起動、即時同期、二重実行の防止、Push失敗後の再送を確認します。
 `verify.py` はstdioで検索、保存、取得、入力制限を確認します。
 `verify_http.py` はサーバーを起動し、HTTPで画像の新規保存と取得、元画像とのバイト列の一致も確認します。
 

@@ -113,17 +113,17 @@ class Store:
         finally:
             self.sync_lock.rmdir()
 
-    def save(self, data):
+    def save(self, data, *, on_created=None):
         if isinstance(data, dict) and data.get("kind") == "total_calories":
             raise ValueError("総消費は検証済みAPI観測から保存します")
         with self.lock, self.exclude_sync():
-            saved = self._save(data)
+            saved = self._save(data, on_created=on_created)
             return {**saved, "dashboard_status": refresh_dashboard(self.root)}
 
     def record_paths(self, pattern):
         return sorted(path for folder in record_folders(self.root) for path in folder.glob(pattern))
 
-    def _save(self, data, *, record_day=None, provenance=None):
+    def _save(self, data, *, record_day=None, provenance=None, on_created=None):
         record = validate(data)
         stamp = datetime.fromisoformat(record["occurred_at"])
         note_day = record_day or str(stamp.date())
@@ -160,6 +160,9 @@ class Store:
             except FileExistsError:
                 if target.is_symlink() or target.read_text(encoding="utf-8") != body:
                     raise ValueError("同じIDの別内容があります。元の記録を上書きしません") from None
+            else:
+                if on_created:
+                    on_created()
         finally:
             Path(temporary).unlink(missing_ok=True)
         return {"path": target.relative_to(self.root).as_posix(), "message": "残せたことを大切にしよう。忙しい日は、これだけで大丈夫。"}

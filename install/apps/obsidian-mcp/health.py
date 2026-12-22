@@ -38,9 +38,9 @@ def status(state_path=None):
     return result
 
 
-def record(root, record_id, kind, occurred_at, text="", value=None):
+def record(root, record_id, kind, occurred_at, text="", value=None, *, on_saved=None):
     saved = storage_module().Store(root).save({"id": record_id, "kind": kind,
-        "occurred_at": occurred_at, "text": text, "value": value})
+        "occurred_at": occurred_at, "text": text, "value": value}, on_created=on_saved)
     return {"id": saved["path"], **saved, "sync": "Gitの端末間同期は未確認"}
 
 

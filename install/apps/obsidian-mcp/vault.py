@@ -48,7 +48,8 @@ def validate_size(raw):
 
 
 class Vault:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, on_saved=None):
+        self.on_saved = on_saved
         self.root = root.resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("vaultには既存のディレクトリを指定してください")
@@ -191,6 +192,8 @@ class Vault:
             raise ValueError("同期または保存の処理中です。少し待って再試行してください") from None
         try:
             yield self.path(path, extensions=extensions)
+            if self.on_saved:
+                self.on_saved()
         finally:
             lock.rmdir()
 
