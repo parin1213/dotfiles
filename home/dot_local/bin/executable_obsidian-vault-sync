@@ -9,8 +9,16 @@
 VAULT="$HOME/obsidian-vault"
 LOG="$HOME/.local/state/obsidian-vault-sync.log"
 
-# vault 未セットアップ（新マシンでまだ clone していない等）なら何もしない
-[ -d "$VAULT/.git" ] || exit 0
+mode=${1:-periodic}
+case "$mode" in
+    periodic) busy=0 ;;
+    --mcp-now|--mcp-due) busy=75 ;;
+    *) exit 2 ;;
+esac
+if [ ! -d "$VAULT/.git" ]; then
+    [ "$mode" = periodic ] && exit 0
+    exit 1
+fi
 
 mkdir -p "$(dirname "$LOG")" 2>/dev/null
 
@@ -28,25 +36,50 @@ rotate_log() {
         tail -n 500 "$LOG" >"$LOG.rot" 2>/dev/null && mv "$LOG.rot" "$LOG"
     fi
 }
-rotate_log
 
-command -v git >/dev/null 2>&1 || { log "ERROR: git not found"; exit 1; }
-
-# 多重起動ガード（mkdir はアトミック）。.git/ 配下なので git add -A に拾われない。
+# MCPの保存・即時同期・定期同期は同じディレクトリで排他する。
 # stale（30分超）は前回実行がクラッシュした残骸とみなして奪う。
 LOCK="$VAULT/.git/obsidian-vault-sync.lock"
 now=$(date +%s)
 if [ -d "$LOCK" ]; then
-    lock_mtime=$(stat -f %m "$LOCK" 2>/dev/null || stat -c %Y "$LOCK" 2>/dev/null || echo 0)
+    lock_mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null) || exit "$busy"
+    case "$lock_mtime" in ''|*[!0-9]*) exit "$busy" ;; esac
     age=$((now - lock_mtime))
     if [ "$age" -gt 1800 ]; then
-        rm -rf "$LOCK" 2>/dev/null
+        rmdir "$LOCK" 2>/dev/null || exit "$busy"
     else
-        exit 0
+        exit "$busy"
     fi
 fi
-mkdir "$LOCK" 2>/dev/null || exit 0
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+mkdir "$LOCK" 2>/dev/null || exit "$busy"
+paths=
+trap 'if [ -n "$paths" ]; then rm -f "$paths"; fi; rmdir "$LOCK" 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+
+# 保存が予約を更新した後に古いタイマーが起きても、ロック取得後の期限を優先する。
+pending="$VAULT/.git/obsidian-mcp-sync.pending"
+if [ -f "$pending" ]; then
+    if [ "$mode" != --mcp-now ]; then
+        read -r first due < "$pending" || due=
+        case "$due" in
+            ''|*[!0-9]*) log "同期予約の形式が不正なため、今回の同期で回収します" ;;
+            *)
+                current=$(date +%s%N)
+                if [ "$due" -gt "$current" ] && [ "$due" -le "$((current + 180000000000))" ]; then
+                    [ "$mode" = --mcp-due ] && exit 75
+                    exit 0
+                fi
+                ;;
+        esac
+    fi
+    # ここから先で失敗した場合にも未送信の変更は残り、定期同期が再試行する。
+    rm -f "$pending" || exit 1
+elif [ "$mode" = --mcp-due ]; then
+    exit 0
+fi
+
+rotate_log
+command -v git >/dev/null 2>&1 || { log "ERROR: git not found"; exit 1; }
 
 cd "$VAULT" || { log "ERROR: cd to vault failed"; exit 1; }
 
@@ -55,8 +88,14 @@ if [ -f "$VAULT/.git/MERGE_HEAD" ]; then
     exit 1
 fi
 
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-    git add -A
+changes=$(git status --porcelain 2>/dev/null) || exit 1
+if [ -n "$changes" ]; then
+    paths=$(mktemp "$VAULT/.git/obsidian-sync-paths.XXXXXXXX") || exit 1
+    git ls-files --modified --others --exclude-standard -z > "$paths" || exit 1
+    if [ -s "$paths" ] && ! git --literal-pathspecs add --pathspec-from-file="$paths" --pathspec-file-nul; then
+        log "変更したファイルのステージに失敗しました"
+        exit 1
+    fi
     now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     if ! git commit -m "vault backup (auto-sync): $now_iso" >/dev/null 2>&1; then
         log "ERROR: git commit failed"
@@ -87,10 +126,7 @@ elif [ -f "$sync_dashboard" ]; then
     fi
 fi
 
-ahead=$(git rev-list --count origin/main..HEAD 2>/dev/null)
-case "$ahead" in
-    '' | *[!0-9]*) ahead=0 ;;
-esac
+ahead=$(git rev-list --count origin/main..HEAD 2>/dev/null) || exit 1
 if [ "$ahead" -gt 0 ]; then
     if git push origin main >/dev/null 2>&1; then
         log "OK: synced ($ahead commit(s) pushed)"
@@ -100,4 +136,7 @@ if [ "$ahead" -gt 0 ]; then
     fi
 else
     log "OK: no changes to push"
+fi
+if [ "$mode" = --mcp-now ]; then
+    printf 'mcp-pushed=%s\n' "$ahead"
 fi

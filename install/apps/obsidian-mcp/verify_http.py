@@ -17,6 +17,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 SERVER = Path(__file__).with_name("server.py")
 TOOL_NAMES = {
+    "sync",
     "create_attachment", "read_attachment",
     "files", "folders", "search", "search_context", "read", "outline", "links", "backlinks",
     "properties", "tags", "create", "append", "prepend", "replace",
@@ -87,6 +88,9 @@ async def verify() -> None:
                     assert {tool.name for tool in tools} == TOOL_NAMES, f"tools={tools}"
                     by_name = {tool.name: tool for tool in tools}
                     assert by_name["search"].annotations.readOnlyHint
+                    assert not by_name["sync"].annotations.readOnlyHint
+                    # テスト用Vaultから本番の同期を起動しない。
+                    assert (await session.call_tool("sync", {})).isError
                     assert not by_name["create_note"].annotations.readOnlyHint
 
                     upload = by_name["create_attachment"]

@@ -14,6 +14,7 @@ import attachments
 import health
 import notes
 from vault import MARKDOWN, Vault, decode, page
+from vault_sync import VaultSync
 
 
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -28,7 +29,8 @@ class Change(BaseModel):
 
 
 def build_server(root: Path, port: int = 8765) -> FastMCP:
-    vault = Vault(root)
+    scheduler = VaultSync.for_vault(root.resolve(strict=True))
+    vault = Vault(root, on_saved=scheduler.saved if scheduler else None)
     mcp = FastMCP("obsidian_mcp", host="127.0.0.1", port=port,
                   stateless_http=True, json_response=True)
 
@@ -147,6 +149,14 @@ def build_server(root: Path, port: int = 8765) -> FastMCP:
         return vault.save(path, version=version, transform=lambda body: notes.replace_unique(
             body, [(change.old, change.new) for change in changes]))
 
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                        idempotentHint=True, openWorldHint=True))
+    async def sync() -> dict:
+        """待ち時間を省いてVault全体をGitでコミット・Pull・Pushする。引数なし。送信コミット数を返す。通常は最終保存から30秒、最初から最長3分で自動同期。"""
+        if scheduler is None:
+            raise ValueError("このVaultには同期コマンドが設定されていません")
+        return await asyncio.to_thread(scheduler.now)
+
     @mcp.tool(annotations=READ)
     def health_status() -> dict:
         """健康記録の保存範囲、同期の前回成否とタイマー稼働を確認する。健康値や資格情報は返さない。"""
@@ -161,7 +171,7 @@ def build_server(root: Path, port: int = 8765) -> FastMCP:
                                         idempotentHint=True, openWorldHint=False))
     def health_record(record_id: str, kind: str, occurred_at: str, text: str = "", value: float | None = None) -> dict:
         """アプリ形式の互換保存専用。食事・体重の台帳には使わずreadとreplaceで更新。kindはmeal/weight/steps/sleep。再送時は同じUUID、時刻は秒とUTCオフセット付き。"""
-        return health.record(vault.root, record_id, kind, occurred_at, text, value)
+        return health.record(vault.root, record_id, kind, occurred_at, text, value, on_saved=vault.on_saved)
 
     return mcp
 

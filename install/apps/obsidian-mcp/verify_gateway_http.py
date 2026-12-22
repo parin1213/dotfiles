@@ -76,7 +76,9 @@ def main(protocol_version=None, image=None):
                 names = {tool["name"] for tool in owner.json()["result"]["tools"]}
                 assert {"search", "fetch", "create_note", "health_status", "health_day", "health_record",
                         "read", "search_context", "replace", "links", "backlinks", "properties",
-                        "read_attachment", "create_attachment"} <= names, names
+                        "read_attachment", "create_attachment", "sync"} <= names, names
+                sync = next(t for t in owner.json()["result"]["tools"] if t["name"] == "sync")
+                assert not sync["annotations"]["readOnlyHint"] and not sync["inputSchema"]["properties"]
                 upload = next(t for t in owner.json()["result"]["tools"] if t["name"] == "create_attachment")
                 assert upload["_meta"]["openai/fileParams"] == ["file"]
                 assert not upload["annotations"]["readOnlyHint"]
