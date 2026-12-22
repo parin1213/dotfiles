@@ -1,4 +1,4 @@
-"""Vault内のMarkdownに限定した探索と、同期・同時編集を考慮した保存。"""
+"""Vault内のMarkdownと画像の探索、同期・同時編集を考慮した保存。"""
 
 from collections import Counter
 from contextlib import contextmanager
@@ -10,8 +10,10 @@ import stat
 import tempfile
 
 import notes
+from attachments import EXTENSIONS
 
 
+MARKDOWN = frozenset({".md"})
 MAX_BYTES = 256 * 1024
 LEDGERS = {"ログ/食事ログ.md", "ログ/体重記録.md"}
 
@@ -51,7 +53,7 @@ class Vault:
         if not self.root.is_dir():
             raise ValueError("vaultには既存のディレクトリを指定してください")
 
-    def path(self, relative, *, folder=False):
+    def path(self, relative, *, folder=False, extensions=MARKDOWN):
         if folder and not relative:
             return self.root
         parts = relative.replace("\\", "/").split("/")
@@ -64,11 +66,11 @@ class Vault:
                 raise ValueError("シンボリックリンクは対象外です")
         if not current.resolve().is_relative_to(self.root):
             raise ValueError("vault外のファイルは対象外です")
-        if not folder and current.suffix.lower() != ".md":
-            raise ValueError("対象は.mdファイルです")
+        if not folder and current.suffix.lower() not in extensions:
+            raise ValueError("対象の拡張子は" + "、".join(sorted(extensions)) + "です")
         return current
 
-    def paths(self, folder="", *, folders=False):
+    def paths(self, folder="", *, folders=False, extensions=MARKDOWN):
         base = self.path(folder, folder=True)
         if not base.is_dir():
             raise ValueError("既存のフォルダを指定してください")
@@ -76,7 +78,7 @@ class Vault:
         for here, dirs, files in base.walk():
             dirs[:] = [d for d in dirs if not d.startswith(".") and not linked(here / d)]
             for name in dirs if folders else files:
-                if not folders and (name.startswith(".") or not name.lower().endswith(".md")):
+                if not folders and (name.startswith(".") or Path(name).suffix.lower() not in extensions):
                     continue
                 entry = here / name
                 if not folders and (linked(entry) or not entry.is_file()):
@@ -156,8 +158,8 @@ class Vault:
     def links(self, path, *, incoming=False):
         target = self.path(path).relative_to(self.root).as_posix()
         body = self.read(target)
-        paths = self.paths()
-        index = notes.Links(paths)
+        paths = self.paths(extensions=MARKDOWN if incoming else MARKDOWN | EXTENSIONS)
+        index = notes.Links(paths, EXTENSIONS)
         if not incoming:
             yield from index.outgoing(target, body)
             return
@@ -170,8 +172,8 @@ class Vault:
                 yield {"path": name, "count": count}
 
     @contextmanager
-    def writing(self, path):
-        target = self.path(path)
+    def writing(self, path, *, extensions=MARKDOWN):
+        target = self.path(path, extensions=extensions)
         relative = target.relative_to(self.root).as_posix().casefold()
         if (relative.startswith(("_raw/", "_scans/", "attachments/health/"))
                 or target.name.casefold() in {"agents.md", "claude.md", "健康ダッシュボード.md"}
@@ -188,12 +190,13 @@ class Vault:
         except FileExistsError:
             raise ValueError("同期または保存の処理中です。少し待って再試行してください") from None
         try:
-            yield self.path(path)
+            yield self.path(path, extensions=extensions)
         finally:
             lock.rmdir()
 
     def save(self, path, *, content=None, version=None, transform=None):
         with self.writing(path) as target:
+            old = None
             if transform is None:
                 raw = content.encode("utf-8")
             else:
@@ -210,25 +213,28 @@ class Vault:
                     updated = updated.replace("\n", "\r\n")
                 raw = updated.encode("utf-8-sig" if old.startswith(b"\xef\xbb\xbf") else "utf-8")
             validate_size(raw)
-            # 作成時は同名を拒否。更新時は既存の権限を保ち、書きかけの本文を公開しない。
-            fd, name = tempfile.mkstemp(dir=target.parent, prefix=".obsidian-")
-            temp = Path(name)
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(raw)
-                if transform is None:
-                    os.link(temp, target)
-                else:
-                    temp.chmod(stat.S_IMODE(target.stat().st_mode))
-                    if self.raw(path) != old:
-                        raise ValueError("保存中に内容が変わりました。readで再取得してください")
-                    os.replace(temp, target)
-            except FileExistsError:
-                raise ValueError("同名ノートがあります。別名で新規保存してください") from None
-            finally:
-                temp.unlink(missing_ok=True)
+            self.publish(target, raw, old)
             result = {"id": path, "bytes": len(raw), "version": sha256(raw).hexdigest()}
             if target.relative_to(self.root).as_posix() in LEDGERS:
                 import health
                 result["dashboard_status"] = health.storage_module().refresh_dashboard(self.root)
             return result
+
+    def publish(self, target, raw, old=None):
+        """同期ロック内で同名作成を拒否し、書きかけのファイルを公開しない。"""
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=".obsidian-")
+        temp = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+            if old is None:
+                os.link(temp, target)
+            else:
+                temp.chmod(stat.S_IMODE(target.stat().st_mode))
+                if self.raw(target.relative_to(self.root).as_posix()) != old:
+                    raise ValueError("保存中に内容が変わりました。readで再取得してください")
+                os.replace(temp, target)
+        except FileExistsError:
+            raise ValueError("同名ファイルがあります。別名を指定してください") from None
+        finally:
+            temp.unlink(missing_ok=True)

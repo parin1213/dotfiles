@@ -1,7 +1,7 @@
 # Obsidianをチャットから使う
 
 ラズパイ上のVaultを [Obsidian CLI](https://obsidian.md/help/cli) に近い操作名で扱います。
-デスクトップアプリは起動せず、対象はVault内のMarkdownに限定します。
+デスクトップアプリを起動せず、Vault内のMarkdownと画像を扱います。
 対象ノートは `path="Notes/例.md"` のようにVaultのルートから指定します。
 画面で選択中のノートや同名ファイルから編集先を推測しません。
 
@@ -22,6 +22,20 @@
 検索は `path` でフォルダまたはファイルを指定でき、`case=true` で大小文字を区別します。
 通常のノートと台帳を先に表示し、原文・書籍と健康データの自動取得記録は後に表示します。
 食事の確認には `search_context(query="2026-12-20", path="ログ/食事ログ.md")` で日付を探し、必要な行だけを `read` で読みます。
+
+## 画像を扱う
+
+- `files(folder="Attachments", ext="image")` で画像を探します。`ext` を省くとMarkdownだけを返します。拡張子を指定した絞り込みや、`links` からの埋め込み画像の特定もできます。
+- `read_attachment(path="Attachments/図.png")` は画像を MCP の `image` として返します。クライアントによって表示できる形式は異なります。
+- `create_attachment` は `path` に新しい画像のパスを指定して、ChatGPTの添付ファイル `file` か、画像そのものをBase64で表した `data_base64` を渡します。両方の同時指定やデータURLは扱いません。
+
+例えばチャットに写真を添付し、「この写真を Attachments/机.jpg に保存して、Notes/机.md の末尾に貼って」と依頼します。
+保存結果の `embed` が `![[Attachments/机.jpg]]` です。ノート本文への挿入には `read` と `append` を使います。
+保存した画像は元のバイト列のままで、撮影情報も残ります。保存先は `Attachments/` 内の既存フォルダです。
+同名ファイルの上書きと `Attachments/health/` への書き込みは拒否します。
+
+PNG・JPEG・WebP・GIF は8MiB、100フレーム、合計2500万画素までです。SVG は512KiBまでの静的な図表に限定し、外部参照、スクリプト、処理命令などを拒否します。
+ChatGPT の [ファイル入力](https://developers.openai.com/plugins/reference) は `openai/fileParams` を使い、一時ファイルの取得先を `https://files.oaiusercontent.com/` に限定します。別のホストへの転送や任意URLの取得は行いません。
 
 ## ノートの書き方
 
@@ -136,9 +150,9 @@ cd ~/src/dotfiles/install/apps/obsidian-mcp
 
 検証は一時ディレクトリへラズパイの実測を記したノートを作り、終了時に破棄します。
 実vaultのノートは使いません。
-同じPython環境の `python -m unittest test_notes test_health_status` で見出し、リンク、タグ、台帳の優先表示、編集中の競合、保存失敗時の復旧を検証します。
+同じPython環境の `python -m unittest test_attachments test_notes test_health_status` で見出し、リンク、タグ、台帳の優先表示、編集中の競合、保存失敗時の復旧を検証します。
 `verify.py` はstdioで検索、保存、取得、入力制限を確認します。
-`verify_http.py` はサーバーを起動してHTTPから同じ操作を確認します。
+`verify_http.py` はサーバーを起動し、HTTPで画像の新規保存と取得、元画像とのバイト列の一致も確認します。
 
 認証入口の検証は別の仮想環境で実行します。
 
@@ -151,7 +165,7 @@ cd ~/src/dotfiles/install/apps/obsidian-mcp/gateway
 
 `verify_gateway_http.py` は8765番の既存MCPへ、実際のHTTP経路で接続します。
 GitHub APIだけを公開プロフィール由来のfixtureに置き換え、本人の検索成功、別人の一覧非表示・実行拒否、未認証・無効トークンの拒否を確認します。
-検索語は検証専用で、ノートを作成・変更しません。
+検索語は検証専用で、ノートを作成・変更しません。`--image Attachments/図.png` を付けると、指定した既存画像が認証入口から取得できることも確認します。
 GitHubの実際のログインとChatGPT・Claudeからの疎通は、本人操作で別途確認します。
 
 ## 接続に使う認証
@@ -161,8 +175,8 @@ GitHubの実際のログインとChatGPT・Claudeからの疎通は、本人操�
 
 ## 既知の制約
 
-- 検索は名前と本文の部分一致です。意味による検索と添付ファイルの解析は行いません。
-- `.md` のみを扱い、隠しファイルとシンボリックリンクを拒否します。1ノートの上限は256KiBです。
+- 検索はノート名と本文の部分一致です。画像内の文字は検索しません。
+- 隠しファイルとシンボリックリンクは対象外です。Markdownは1ノートあたり256KiBまでです。
 - 見出しは `#` 形式、リンクは本文のwikilinkと一般的なMarkdownの内部リンクに対応します。コードブロックは除外します。プラグイン独自の文法やObsidian本体の索引とは差があります。
 - 検索と集計は読めないノートをスキップします。入れ子のYAMLオブジェクトはプロパティ一覧の対象外です。
 - Web版ChatGPT・ClaudeでカスタムMCPを使える契約と権限が必要です。

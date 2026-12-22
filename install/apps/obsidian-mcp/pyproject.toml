@@ -1,10 +1,11 @@
 [project]
 name = "obsidian-vault-mcp"
 version = "0.1.0"
-description = "個人のObsidianノートを検索・参照・編集するMCP"
+description = "個人のObsidianノートを検索・編集し、画像を保存・取得するMCP"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "mcp>=1.28,<2",
+    "pillow==13.0.0",
     "pyyaml==6.0.5",
 ]
 
