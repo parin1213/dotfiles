@@ -14,6 +14,23 @@ if ($isInteractiveSsh -and (Get-Command herdr -ErrorAction SilentlyContinue)) {
     [Environment]::Exit($LASTEXITCODE)
 }
 
+# 共有サーバーでは最初に起動したペインの ID が他の会話にも使われる。
+# Herdr が復元時に送る codex resume も、各ペインの環境で実行する。
+if ($env:HERDR_ENV -eq '1' -and $env:HERDR_PANE_ID) {
+    function Invoke-HerdrCodex {
+        $cli = Get-Command codex -CommandType ExternalScript, Application -ErrorAction Stop | Select-Object -First 1
+        if ($MyInvocation.ExpectingInput) {
+            $input | & $cli @args
+        } elseif ($args -contains '--no-daemon' -or $args -match '^--remote(=|$)' -or
+                  $args[0] -in 'agents', 'exec', 'e', 'review', 'app-server', 'remote-control', 'queue') {
+            & $cli @args
+        } else {
+            & $cli --no-daemon @args
+        }
+    }
+    Set-Alias -Name codex -Value Invoke-HerdrCodex
+}
+
 Set-Alias -Name sudo -Value gsudo
 
 # postinstall を許可せず、同梱の公式実行ファイルを使う。
