@@ -41,7 +41,6 @@ AppData
 .local/bin/herdr-tab-title.ps1
 .local/bin/obsidian-vault-sync.ps1
 .local/bin/obsidian-mcp-oauth.ps1
-.local/bin/opencode-personal.ps1
 .local/bin/pkg-update.ps1
 .local/bin/streamdeck-heal.ps1
 {{ end -}}
